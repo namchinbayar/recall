@@ -195,7 +195,15 @@ main {
 }
 a.tile:hover { background: var(--surface-2); }
 .tile.wide { grid-column: span 2; }
-.tile .big { font-size: 36px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+/* Memories and Sources: two halves of one short tile. */
+.counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+.counts a { display: flex; flex-direction: column; gap: 2px; min-inline-size: 0; padding: 14px 16px; border-radius: var(--radius-tile); text-decoration: none; }
+.counts a + a { border-inline-start: 1px solid var(--line); border-start-start-radius: 0; border-end-start-radius: 0; }
+.counts a:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.counts a:hover { background: var(--surface-2); }
+.counts .n { font-size: 26px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.counts p:first-child { color: var(--muted); font-size: 14px; }
+.counts p:first-child .n { color: var(--text); }
 
 .home-search { margin-block-end: var(--gap); }
 
@@ -207,6 +215,7 @@ a.tile:hover { background: var(--surface-2); }
 	gap: 12px;
 	background: var(--gold); color: var(--on-gold);
 }
+.save-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .save h2 { font-size: 19px; font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; }
 .save-row { display: flex; align-items: flex-end; gap: 8px; }
 .save textarea {
@@ -250,7 +259,7 @@ a.tile:hover { background: var(--surface-2); }
 .fact { display: flex; align-items: flex-start; gap: 4px; padding-block: 10px 6px; border-block-start: 1px solid var(--line); }
 .fact > div { flex: 1; min-inline-size: 0; padding-block-start: 2px; }
 .fact p { font-size: 14px; }
-.fact .label { margin-block-start: 3px; }
+.fact .meta { margin-block-start: 2px; font-size: 13px; color: var(--muted); }
 .forget {
 	display: inline-flex; align-items: center; justify-content: center; flex: none;
 	inline-size: 44px; block-size: 44px; padding: 0; border: 0; border-radius: 22px;

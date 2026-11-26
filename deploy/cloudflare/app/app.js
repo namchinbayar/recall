@@ -363,10 +363,12 @@ function saveTile(saved) {
 		el("label", {}, el("input", { type: "radio", name: "as", value, checked }), name);
 
 	const form = el("form", { class: "tile wide save" },
-		el("h2", {}, el("label", { for: "save-text" }, "Keep a note or a fact")),
+		el("div", { class: "save-head" },
+			el("h2", { id: "keep-as" }, "Keep as"),
+			el("div", { class: "segmented", role: "radiogroup", "aria-labelledby": "keep-as" },
+				choice("memory", "Memory", true), choice("note", "Note"))),
+		el("label", { class: "sr", for: "save-text" }, "What to keep"),
 		el("div", { class: "save-row" }, text, submit),
-		el("fieldset", { class: "segmented" }, el("legend", { class: "sr" }, "Save as"),
-			choice("memory", "Memory", true), choice("note", "Note")),
 	);
 	const chosen = () => new FormData(form).get("as");
 
@@ -456,15 +458,13 @@ function homeTiles(status, sources, learned, events, reload) {
 	const short = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);
 
 	return [
-		el("a", { class: "tile", href: "/memories" },
-			el("p", { class: "small muted" }, "Memories"),
-			el("p", { class: "big" }, count(status.memories)),
-			el("p", { class: "small muted" }, `${count(status.learned)} learned from chats`)),
-
-		el("a", { class: "tile", href: "/sources" },
-			el("p", { class: "small muted" }, "Sources"),
-			el("p", { class: "big" }, count(sources.total)),
-			el("p", { class: "small muted" }, kinds.join(" · ") || "Nothing saved yet")),
+		el("div", { class: "tile wide counts" },
+			el("a", { href: "/memories" },
+				el("p", {}, el("span", { class: "n" }, count(status.memories)), " ", status.memories === 1 ? "memory" : "memories"),
+				el("p", { class: "small muted" }, `${count(status.learned)} learned from chats`)),
+			el("a", { href: "/sources" },
+				el("p", {}, el("span", { class: "n" }, count(sources.total)), " ", sources.total === 1 ? "source" : "sources"),
+				el("p", { class: "small muted" }, kinds.join(" · ") || "Nothing saved yet"))),
 
 		el("section", { class: "tile wide learned", "aria-labelledby": "learned-title" },
 			el("div", { class: "tile-head" },
@@ -475,7 +475,7 @@ function homeTiles(status, sources, learned, events, reload) {
 				? learned.map((memory) => el("div", { class: "fact" },
 					el("div", {},
 						el("p", {}, memory.text),
-						el("p", { class: "label" }, [day(memory.at), "from a chat"].filter(Boolean).join(" · "))),
+						el("p", { class: "meta" }, [day(memory.at), "from a chat"].filter(Boolean).join(", "))),
 					el("button", {
 						class: "forget", type: "button", "aria-label": `Forget: ${short(memory.text)}`,
 						onclick: () => forget(memory, reload),
