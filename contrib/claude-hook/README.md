@@ -36,6 +36,7 @@ Optional settings in `~/.config/recall/claude-hook.toml`:
 | `exclude_tags` | `["desktop-notification", "digest"]` | never recall items with these tags |
 | `profile` | true | start each session with recall's profile of you |
 | `open_items` | 6 | most open items shown from this folder's earlier sessions; 0 for none |
+| `skip_project_files` | true | leave the files of the folder Claude is working in out of what a prompt recalls |
 | `learn` | true | hand each finished exchange to recall for `recall learn` |
 | `socket` | `$XDG_RUNTIME_DIR/recall.sock` | which `recall serve` to ask |
 
@@ -46,8 +47,12 @@ How it behaves:
   `$XDG_RUNTIME_DIR/recall-claude/<session id>.json`; after a compaction or
   `/clear` the list starts over, since the conversation no longer holds the
   items.
-- An acknowledgement ("ok", "continue"), a bare slash command and text the app
-  itself submits (task notices) are not searched.
+- An acknowledgement ("ok", "continue"), a short reply to Claude's own question
+  ("Yes, fix it"), a bare slash command and text the app itself submits (task
+  notices) are not searched.
+- Files of the project Claude is working in are not recalled, since it reads
+  them itself; their places go to memories and past sessions. A worktree
+  counts as its project. A session in the home folder recalls everything.
 - For learning, recall gets your prompts and Claude's closing message of the
   turn, not the tool calls in between. Only facts are taken; `recall sessions`
   writes the session's record from the transcript. Each quiet session with

@@ -379,7 +379,9 @@ the same socket:
   left open (a worktree counts as its project's folder).
 - **Each prompt:** the same `context` lookup, with the same rules: an item is
   added once per conversation, a short follow-up is searched with the prompt
-  before it, an acknowledgement or a bare slash command is not searched.
+  before it, an acknowledgement or a bare slash command is not searched. Files
+  of the project Claude is working in are left out (`exclude_sources`): it
+  reads those itself.
 - **End of turn:** the prompt and Claude's closing message go to `turn` with
   agent `claude`, so `recall learn` keeps facts from Claude sessions too.
 

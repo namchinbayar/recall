@@ -87,6 +87,23 @@ def test_context_gives_a_conversation_each_item_once():
     assert serve.context(None, {"query": "why did syncd stop?", "min_score": 0.1, "seen": everything}, find)["count"] == 0
 
 
+def test_context_leaves_out_sources_the_caller_already_has_at_hand():
+    files = lambda *a, **kw: [
+        Hit(source="file:/home/ada/Projects/app/README.md", title="README.md", chunk_index=3, text="How the sink starts.", score=0.9, tags=["app"]),
+        Hit(source="file:/home/ada/Projects/app-old/NOTES.md", title="NOTES.md", chunk_index=0, text="The old sink.", score=0.8, tags=["app"]),
+        hit("A memory about the sink", "The sink waits for DNS.", 0.7, ["memory"]),
+    ]
+    request = {"query": "how does the sink start after boot?", "exclude_sources": ["file:/home/ada/Projects/app/"]}
+    out = serve.context(None, request, files)
+    assert out["ids"] == ["file:/home/ada/Projects/app-old/NOTES.md#0", "x:A memory about the sink#0"]   # a prefix, not a lookalike
+    assert serve.context(None, {**request, "exclude_sources": []}, files)["count"] == 3
+    assert serve.context(None, {**request, "exclude_sources": "file:"}, files)["count"] == 3              # not a list: ignored
+    assert serve.context(None, {**request, "exclude_sources": ["", 7, None]}, files)["count"] == 3
+    find.calls.clear()
+    serve.context(None, {"query": "x", "exclude_sources": ["file:/srv/"]}, find)
+    assert find.calls[-1][1]["limit"] == 12                                                              # asks for more, to have some left
+
+
 def test_context_reads_a_short_follow_up_with_the_message_before_it():
     serve.context(None, {"query": "and the other one?", "previous": "Which monitor is the main one on the desktop?"}, find)
     assert find.calls[-1][0] == "Which monitor is the main one on the desktop? and the other one?"

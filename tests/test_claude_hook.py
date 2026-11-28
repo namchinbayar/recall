@@ -71,12 +71,27 @@ def test_a_prompt_gets_what_recall_holds_once_and_a_follow_up_is_searched_with_t
 
 def test_prompts_that_name_no_subject_are_not_searched(hook):
     recall = Recall(context=FOUND)
-    for prompt in ("yes", "ok!", "  continue. ", "/compact", "/review the sink", "<task-notification>done</task-notification>", ""):
+    for prompt in ("yes", "ok!", "  continue. ", "/compact", "/review the sink", "<task-notification>done</task-notification>", "",
+                   "Yes, fix it", "Yes, both accounts", "not yet", "Sure, go ahead", "no thanks"):
         assert call(hook, "prompt", recall, prompt=prompt) == ""
     assert recall.asked == []
     assert call(hook, "prompt", recall, prompt="/review the retry logic in the sink service")
     assert recall.asked[0]["query"] == "the retry logic in the sink service"
     assert hook.searchable("k8s ingress is failing") and hook.searchable("note the date")
+    assert hook.searchable("and the bar?") and hook.searchable("notes on the sink")       # short, but they name a subject
+    assert hook.searchable("yes, and move the sink to the new broker too")                # a reply that goes on to ask
+
+
+def test_files_of_the_project_claude_is_in_are_not_recalled(hook, tmp_path):
+    home = tmp_path / "home"
+    recall = Recall(context=FOUND)
+    ask = lambda cwd: (call(hook, "prompt", recall, prompt="How does the sink start after a reboot?", cwd=cwd), recall.asked[-1])[1]
+    assert ask(str(home / "Projects" / "app"))["exclude_sources"] == [f"file:{home}/Projects/app/"]
+    assert ask(str(home / "Projects" / "app" / ".claude" / "worktrees" / "fix-1"))["exclude_sources"] == [f"file:{home}/Projects/app/"]
+    for everything in (str(home), str(home) + "/", str(tmp_path), "/", "", "relative/path"):   # home or above it: nothing is "the project"
+        assert "exclude_sources" not in ask(everything)
+    (tmp_path / "claude-hook.toml").write_text("skip_project_files = false\n")
+    assert "exclude_sources" not in ask(str(home / "Projects" / "app"))
 
 
 def test_recall_down_or_refusing_adds_nothing_and_holds_nothing_up(hook, capsys, tmp_path, monkeypatch):

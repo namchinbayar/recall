@@ -36,6 +36,7 @@ RECALL_CLAUDE_HOOK_CONFIG names:
     exclude_tags = ["desktop-notification", "digest"]
     profile = true           # start each session with recall's profile
     open_items = 6           # most open items from this folder's earlier sessions (0: none)
+    skip_project_files = true  # do not recall files of the folder Claude is working in
     learn = true             # hand each finished exchange to recall for `recall learn`
     socket = ""              # default $XDG_RUNTIME_DIR/recall.sock
 """
@@ -65,6 +66,8 @@ DEFAULTS: dict[str, Any] = {
     "exclude_tags": ["desktop-notification", "digest"],
     "profile": True,
     "open_items": 6,
+    # The files of the folder Claude is working in are left out of what a prompt recalls: it reads them itself.
+    "skip_project_files": True,
     "learn": True,
     "socket": "",
 }
@@ -76,11 +79,14 @@ MAX_CONTEXT = 9_000       # Claude Code moves anything over 10,000 characters in
 OPEN_DAYS = 14
 STALE_DAYS = 7            # a session file this old belongs to a conversation nobody will continue
 SLASH_WORDS = 4           # a slash command is searched only when this many words follow it
+REPLY_WORDS = 4           # a prompt this short that opens with yes/no/ok answers Claude's question; it names no subject
 
 # The same bare acknowledgements Hermes skips: no subject to search for.
 _TRIVIAL = re.compile(
     r"^(yes|no|ok|okay|sure|thanks|thank you|y|n|yep|nope|yeah|nah|hi|hey|hello|yo|sup|"
     r"continue|go ahead|do it|proceed|got it|cool|nice|great|done|next|lgtm|k)[\W_]*$", re.IGNORECASE)
+_REPLY = re.compile(r"^(yes|no|ok|okay|sure|yep|nope|yeah|nah|not yet|not now|go ahead|do it|sounds good|"
+                    r"please do|thanks|thank you)\b", re.IGNORECASE)
 _WORKTREE = re.compile(r"/\.claude/worktrees/[^/]+$")
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
@@ -209,7 +215,9 @@ def searchable(prompt: str) -> str:
         text = text.partition(" ")[2].strip()
         if len(text.split()) < SLASH_WORDS:
             return ""
-    return "" if _TRIVIAL.match(text) else text
+    if _TRIVIAL.match(text) or (_REPLY.match(text) and len(text.split()) <= REPLY_WORDS):
+        return ""                            # "Yes, fix it" answers a question; it is not a new subject
+    return text
 
 
 def said(prompt: str) -> str:
@@ -228,6 +236,18 @@ def folder(cwd: str) -> str:
 def project(path: str) -> str:
     """A worktree session belongs to the project it was cut from."""
     return _WORKTREE.sub("", path.rstrip("/")) or path
+
+
+def at_hand(cwd: str) -> list[str]:
+    """Source prefixes recall should leave out: the files of the project Claude is working in,
+    which it reads itself. Not when the session runs in the home folder or above it, where
+    "the project" would be everything, the notes other assistants keep included."""
+    if not cwd or not os.path.isabs(cwd):
+        return []
+    root, home = project(os.path.normpath(cwd)), os.path.normpath(str(Path.home()))
+    if root == home or home.startswith(root.rstrip("/") + "/"):
+        return []
+    return [f"file:{root}/"]
 
 
 # ----- the three events -------------------------------------------------------
@@ -310,6 +330,8 @@ def on_prompt(event: dict[str, Any], config: dict[str, Any], ask: Ask) -> str:
                    "max_chars": config["max_chars"], "include_events": config["include_events"],
                    "exclude_tags": config["exclude_tags"], "session_id": session,
                    "seen": state["seen"], "previous": state["previous"]}
+        if config["skip_project_files"] and (away := at_hand(str(event.get("cwd") or ""))):
+            request["exclude_sources"] = away
         try:
             reply = ask(request, float(config["timeout"]))
             if not reply.get("ok"):

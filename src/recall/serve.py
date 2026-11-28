@@ -46,6 +46,11 @@ not searched and costs no embedding. "agent": "claude" marks one from a Claude
 Code session, whose `platform` is the folder it ran in. `profile` returns the standing profile
 that `recall learn` maintains, and `status` a few counts for a status line.
 
+`exclude_sources` is a list of source prefixes to leave out, for a caller that
+already has that material at hand: Claude Code working in a project sends
+"file:<that folder>/", since it reads those files itself and an excerpt of one
+would only take a place from something it cannot see.
+
 `context` replies also carry `items`, the same hits as structured objects
 ({label, date, source, text, score}) for callers that render them rather than
 paste them into a prompt (the private homepage's detail drawers).
@@ -88,6 +93,7 @@ MIN_SCORE = 0.55   # measured: relevant prompts score 0.6+ at the top, unrelated
 FOLLOW_UP_WORDS = 8  # a message shorter than this is searched together with the one before it
 SHORT_WORDS, SHORT_EXTRA = 4, 0.10   # a question this short says little, so a hit has to score this much more
 MAX_SEEN = 400
+MAX_AWAY = 8         # source prefixes one request may leave out
 
 
 def socket_path() -> Path:
@@ -127,8 +133,11 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
     skip = {str(t) for t in req.get("exclude_tags") or []}
     session = str(req.get("session_id") or "")
     seen = {str(i) for i in (req.get("seen") or [])[:MAX_SEEN]}
+    listed = req.get("exclude_sources")
+    away = tuple(p for p in (listed if isinstance(listed, list) else [])[:MAX_AWAY] if isinstance(p, str) and p)
     hits = (find or search.search)(
-        settings, query, limit=limit * 2 + min(len(seen), limit), include_events=bool(req.get("include_events")),
+        settings, query, limit=limit * 2 + min(len(seen), limit) + (limit if away else 0),
+        include_events=bool(req.get("include_events")),
         pool=POOL, exclude_tags=sorted(skip), cap=2,
     )
     keep, per_source = [], {}
@@ -138,6 +147,8 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
         if session and h.session == session:    # the asking conversation's own earlier turns
             continue
         if hit_id(h) in seen:                   # already in front of this conversation
+            continue
+        if away and h.source.startswith(away):  # material the caller has at hand
             continue
         per_source[h.source] = per_source.get(h.source, 0) + 1
         keep.append(h)
