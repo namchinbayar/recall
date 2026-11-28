@@ -42,7 +42,8 @@ together with a short follow-up ("and the other one?") that says nothing alone.
     {"op": "status"}
 
 `turn` keeps one finished exchange, whole, for `recall learn` (learn.py); it is
-not searched and costs no embedding. `profile` returns the standing profile
+not searched and costs no embedding. "agent": "claude" marks one from a Claude
+Code session, whose `platform` is the folder it ran in. `profile` returns the standing profile
 that `recall learn` maintains, and `status` a few counts for a status line.
 
 `context` replies also carry `items`, the same hits as structured objects

@@ -368,6 +368,25 @@ their defaults are in `contrib/hermes-memory/recall/README.md`.
 `hermes memory status` shows what recall has learned and when it last read a
 conversation.
 
+## Claude Code memory hooks
+
+Claude Code has no memory-provider interface. Without help it reaches recall
+only when the model decides to call a tool. `contrib/claude-hook/` gives it the
+same three behaviours the Hermes plugin has, through Claude Code's hooks and
+the same socket:
+
+- **Session start:** the profile, and what earlier sessions in this folder
+  left open (a worktree counts as its project's folder).
+- **Each prompt:** the same `context` lookup, with the same rules: an item is
+  added once per conversation, a short follow-up is searched with the prompt
+  before it, an acknowledgement or a bare slash command is not searched.
+- **End of turn:** the prompt and Claude's closing message go to `turn` with
+  agent `claude`, so `recall learn` keeps facts from Claude sessions too.
+
+The script needs only the socket and the standard library, and a hook that
+fails adds nothing and holds nothing up. Install and settings are in
+`contrib/claude-hook/README.md`.
+
 ## Learning from Hermes conversations
 
 Storing every exchange is not memory. `recall learn` reads each Hermes
@@ -410,6 +429,13 @@ exchange, whole, to `recall serve` (`{"op": "turn", ...}`), which keeps it in
 the `turns` collection for 120 days. Exchanges that exist only as events
 (older ones, and the cloud agent's) are copied in as they are. `turns` is never
 searched, and an exchange that looks like it holds a secret is not kept.
+
+Claude Code sessions are read the same way once the hooks are installed
+(`contrib/claude-hook/`): its Stop hook hands over each prompt with Claude's
+closing message, marked agent `claude`. Only facts are taken from those (tags
+`memory`, `learned`, `claude`). `recall sessions` already writes that
+session's record from the whole transcript, so no second note is written, and
+the model is told that how the code works is not a fact about you.
 
 **Your name in what is stored.** Set `RECALL_OWNER=Ada` in the env file and the
 prompts that write stored text name you: learned facts read "Ada runs niri on

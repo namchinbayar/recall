@@ -25,6 +25,7 @@ class FakeStore(learn.Store):
         self.retired: dict[str, dict] = {}
         self.saved_notes: dict[str, tuple[str, str]] = {}
         self.near: tuple[str, float] | None = None
+        self.agents: dict[str, str | None] = {}
         self.n = 0
 
     def record_turn(self, doc):
@@ -74,9 +75,10 @@ class FakeStore(learn.Store):
     def nearest_memory(self, vector):
         return self.near
 
-    def add_fact(self, fact, vector, when, session_id, replaces):
+    def add_fact(self, fact, vector, when, session_id, replaces, agent=None):
         self.n += 1
         source = f"memory:{self.n:012x}"
+        self.agents[source] = agent
         self.memories[source] = learn.Known(source, fact, when=when)
         return source
 
@@ -251,6 +253,25 @@ def test_a_conversation_gets_a_note_and_its_continuation_updates_it():
     say(store, MOVED, session="s3")
     leak = {**EMPTY, "note_title": "keys", "note_body": "## Where\n- The key is sk-ant-api03-" + "b" * 40}
     assert learn.read_session(store, store.pending()[0], model(leak), NOW).result == "secret" and "s3" not in store.saved_notes
+
+
+def test_a_claude_code_session_gives_facts_and_no_second_note():
+    store, calls = FakeStore(), []
+    say(store, MOVED, "Noted, WezTerm it is.", session="c1", agent="claude")
+    assert store.turns[next(iter(store.turns))]["agent"] == "claude"
+    reply = {**EMPTY, "note_title": "terminal change", "note_body": "## Decisions\n- WezTerm from now on.",
+             "facts": [{"fact": "Sam's terminal is WezTerm, as of 2026-11-14.", "replaces": OLD}]}
+    out = learn.read_session(store, store.pending()[0], model(reply, calls), NOW)
+
+    assert calls[0].startswith("Conversation with Claude Code in local, 2026-11-14. Its record is kept elsewhere")
+    assert "Claude: Noted, WezTerm it is." in calls[0] and "Hermes:" not in calls[0]
+    assert out.result == "learned" and out.replaced == [OLD] and store.agents[out.added[0]] == "claude"
+    # `recall sessions` writes that session's record from the transcript; a note here would repeat it.
+    assert store.saved_notes == {} and "note" not in store.state["session:c1"] and store.pending() == []
+
+    say(store, "and keep the old config around for a month please", "Kept.", session="c1", minutes_ago=30, agent="claude")
+    learn.read_session(store, store.pending()[0], model(EMPTY, calls), NOW)
+    assert "<earlier_note>" not in calls[1]
 
 
 def test_small_talk_and_scheduled_reports_cost_no_model_call():

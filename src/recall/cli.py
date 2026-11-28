@@ -422,7 +422,7 @@ def learned_cmd(
     show_profile: Annotated[bool, typer.Option("--profile", help="Print the profile Hermes is given.")] = False,
     limit: Annotated[int, typer.Option("--limit", help="How many to list.")] = 20,
 ) -> None:
-    """What recall learned from Hermes conversations, and what it retired."""
+    """What recall learned from Hermes and Claude Code conversations, and what it retired."""
     from . import learn
     from .agent import memory
 
