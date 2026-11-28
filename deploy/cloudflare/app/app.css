@@ -70,6 +70,16 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 main:focus { outline: none; }
 
+/* Pressed: a control dims under the finger or the pointer, and the boxed ones give a little where
+   motion is welcome. Hover styles are kept to devices that can hover, so none stays on after a tap. */
+:where(a, button, summary, label):active { opacity: 0.7; }
+@media (prefers-reduced-motion: no-preference) {
+	:where(.button, .submit, .forget, .toast-close, .chips a, .tabs a, a.tile, .search-form button) {
+		transition: scale 0.12s ease-out;
+		&:active { scale: 0.96; }
+	}
+}
+
 .sr {
 	position: absolute; inline-size: 1px; block-size: 1px;
 	overflow: hidden; clip-path: inset(50%); white-space: nowrap;
@@ -128,7 +138,7 @@ main:focus { outline: none; }
 		flex-direction: row; min-block-size: 44px; padding-inline: 14px;
 		font-size: 15px; color: var(--muted);
 	}
-	.tabs a:hover { color: var(--text); }
+	@media (hover: hover) { .tabs a:hover { color: var(--text); } }
 	.tabs a[aria-current="page"] { color: var(--text); background: var(--surface); }
 	.tabs svg { display: none; }
 }
@@ -163,9 +173,11 @@ main {
 	border: 1px solid var(--line); border-radius: var(--radius);
 	background: transparent; color: var(--text); font-weight: 500; text-decoration: none;
 }
-.button:hover { background: var(--surface-2); }
 .button.primary { border-color: transparent; background: var(--gold); color: var(--on-gold); font-weight: 600; }
-.button.primary:hover { background: var(--gold-strong); }
+@media (hover: hover) {
+	.button:hover { background: var(--surface-2); }
+	.button.primary:hover { background: var(--gold-strong); }
+}
 .button.quiet { color: var(--muted); font-size: 13px; padding-inline: 12px; }
 .button.danger { color: var(--danger); }
 .button[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
@@ -193,14 +205,14 @@ main {
 	padding: 16px; border-radius: var(--radius-tile);
 	background: var(--surface); text-decoration: none;
 }
-a.tile:hover { background: var(--surface-2); }
+@media (hover: hover) { a.tile:hover { background: var(--surface-2); } }
 .tile.wide { grid-column: span 2; }
 /* Memories and Sources: two halves of one short tile. */
 .counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
 .counts a { display: flex; flex-direction: column; gap: 2px; min-inline-size: 0; padding: 14px 16px; border-radius: var(--radius-tile); text-decoration: none; }
 .counts a + a { border-inline-start: 1px solid var(--line); border-start-start-radius: 0; border-end-start-radius: 0; }
 .counts a:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
-.counts a:hover { background: var(--surface-2); }
+@media (hover: hover) { .counts a:hover { background: var(--surface-2); } }
 .counts .n { font-size: 26px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .counts p:first-child { color: var(--muted); font-size: 14px; }
 .counts p:first-child .n { color: var(--text); }
@@ -255,7 +267,7 @@ a.tile:hover { background: var(--surface-2); }
 .status-line {
 	align-self: flex-start; margin-block: 2px 6px; color: var(--muted); font-size: 13px; text-decoration: none;
 }
-.status-line:hover { color: var(--text); }
+@media (hover: hover) { .status-line:hover { color: var(--text); } }
 .fact { display: flex; align-items: flex-start; gap: 4px; padding-block: 10px 6px; border-block-start: 1px solid var(--line); }
 .fact > div { flex: 1; min-inline-size: 0; padding-block-start: 2px; }
 .fact p { font-size: 14px; }
@@ -265,7 +277,7 @@ a.tile:hover { background: var(--surface-2); }
 	inline-size: 44px; block-size: 44px; padding: 0; border: 0; border-radius: 22px;
 	background: transparent; color: var(--muted);
 }
-.forget:hover { background: var(--surface-2); color: var(--danger); }
+@media (hover: hover) { .forget:hover { background: var(--surface-2); color: var(--danger); } }
 
 .day-tile { gap: 10px; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -309,7 +321,7 @@ a.tile:hover { background: var(--surface-2); }
 .open-note { display: flex; flex-direction: column; gap: 4px; padding-block: 16px 8px; border-block-start: 1px solid var(--line); }
 .open-note h2 { font-size: 16px; font-weight: 500; }
 .open-note h2 a { color: inherit; text-decoration: none; }
-.open-note h2 a:hover { color: var(--gold-strong); }
+@media (hover: hover) { .open-note h2 a:hover { color: var(--gold-strong); } }
 .open-list { display: flex; flex-direction: column; margin: 4px 0 0; padding: 0; list-style: none; }
 .open-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding-block: 6px; }
 .open-row p { font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
@@ -327,7 +339,7 @@ a.tile:hover { background: var(--surface-2); }
 	border-block-start: 1px solid var(--line); text-decoration: none;
 }
 .row:last-child { border-block-end: 1px solid var(--line); }
-a.row:hover .row-title { color: var(--gold-strong); }
+@media (hover: hover) { a.row:hover .row-title { color: var(--gold-strong); } }
 .row-meta { display: flex; justify-content: space-between; gap: 12px; }
 .row-title { font-size: 16px; font-weight: 500; }
 .row-text { font-size: 14px; color: var(--muted); }
@@ -350,6 +362,7 @@ details.row .full { margin: 8px 0 0 62px; font-size: 14px; color: var(--muted); 
 .text { display: flex; flex-direction: column; gap: 10px; font-size: 15px; line-height: 1.6; }
 .text + .text { padding-block-start: 14px; border-block-start: 1px solid var(--line); }
 .text p { white-space: pre-line; }
+.text p, .text li { text-wrap: pretty; }
 .text h2 { margin-block-start: 8px; font-size: 18px; font-weight: 600; }
 .text h3 { margin-block-start: 4px; font-size: 15px; font-weight: 600; }
 .text ul { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 4px; }
@@ -378,12 +391,28 @@ dialog {
 	inline-size: min(26rem, calc(100vw - 32px)); padding: 22px;
 	border: 1px solid var(--line); border-radius: var(--radius-tile);
 	background: var(--surface); color: var(--text);
+	opacity: 0; transition: opacity 0.15s ease-out;
 }
+dialog[open] { opacity: 1; }
+@starting-style { dialog[open] { opacity: 0; } }
 dialog h2 { font-size: 18px; font-weight: 600; }
 dialog p { margin-block: 8px 20px; color: var(--muted); }
 dialog form { display: flex; justify-content: flex-end; gap: 8px; }
 dialog:modal { overscroll-behavior: contain; }
-dialog::backdrop { background: rgb(4 6 10 / 0.7); overflow: hidden; overscroll-behavior: contain; }
+dialog::backdrop {
+	background: transparent; overflow: hidden; overscroll-behavior: contain;
+	transition: background-color 0.15s ease-out;
+}
+dialog[open]::backdrop { background: rgb(4 6 10 / 0.7); }
+@starting-style { dialog[open]::backdrop { background: transparent; } }
+/* The dialog fades in everywhere. It fades out only where the browser can keep a closing dialog
+   on top of the page (overlay); elsewhere it would drop behind the page first, so it closes at once. */
+@supports (overlay: auto) {
+	dialog, dialog::backdrop {
+		transition-property: opacity, background-color, display, overlay;
+		transition-behavior: allow-discrete;
+	}
+}
 
 /* A message is a manual popover (app.js). These rules undo the browser's own popover box and
    place it at the foot of the page; --lift raises it above the messages under it. Where there
@@ -402,10 +431,21 @@ dialog::backdrop { background: rgb(4 6 10 / 0.7); overflow: hidden; overscroll-b
 	flex: none; display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0;
 	border: 0; border-radius: var(--radius); background: transparent; color: var(--muted);
 }
-.toast-close:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) { .toast-close:hover { color: var(--text); background: var(--surface); } }
 :root { --toast-foot: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 16px); }
 @media (min-width: 760px) { :root { --toast-foot: 28px; } }
-@media (prefers-reduced-motion: no-preference) {
-	.toast { opacity: 0; transition: opacity 0.2s; }
-	.toast.in { opacity: 1; }
+/* A message fades in when it is put on the page, and out when app.js marks it as closing. */
+.toast { transition: opacity 0.2s; }
+.toast[data-closing] { opacity: 0; }
+@starting-style { .toast { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+	.toast, dialog, dialog::backdrop { transition-duration: 0.1s; }
+}
+
+/* ----- moving between pages ------------------------------------------------------- */
+
+/* A short cross-fade when a page is opened (app.js, change). */
+::view-transition-group(root) { animation-duration: 0.15s; }
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

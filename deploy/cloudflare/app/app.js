@@ -88,6 +88,7 @@ function announce(message, urgent) {
 function stackToasts() {
 	let lift = 0;
 	for (const box of [...toasts.children].reverse()) {
+		if ("closing" in box.dataset) continue; // fading out: the others take its place
 		box.style.setProperty("--lift", `${lift}px`);
 		lift += box.offsetHeight + 8;
 	}
@@ -118,7 +119,17 @@ function toast(message, { error = false } = {}) {
 		// Dismissed with the focus on it: on to the next message, or back to where the focus was.
 		if (hadFocus) (next?.querySelector("button") ?? (from?.isConnected ? from : main)).focus({ preventScroll: true });
 	};
-	const leave = () => {
+	// Fade out (app.css), then close. The Dismiss button closes at once: the browser hides a popover
+	// for its own button without asking.
+	const leave = async () => {
+		if (!box.isConnected || "closing" in box.dataset) return;
+		box.dataset.closing = "";
+		stackToasts();
+		await Promise.race([
+			Promise.allSettled(box.getAnimations().map((fade) => fade.finished)),
+			new Promise((resolve) => setTimeout(resolve, 500)), // a hidden tab never finishes a fade
+		]);
+		if (!box.isConnected) return;
 		hadFocus = box.contains(document.activeElement);
 		if (POPOVER && box.matches(":popover-open")) box.hidePopover(); // its toggle event calls gone()
 		else gone();
@@ -131,7 +142,6 @@ function toast(message, { error = false } = {}) {
 	toasts.append(box);
 	if (POPOVER) box.showPopover();
 	stackToasts();
-	requestAnimationFrame(() => box.classList.add("in"));
 	announce(message, error);
 	if (!error) {
 		// Not while it is being read or reached for: wait until the pointer and the focus have left it.
@@ -674,13 +684,14 @@ async function sources({ params, paint }) {
 
 // ----- one item --------------------------------------------------------------
 
-async function item({ params, paint }) {
+async function item({ params, paint, live }) {
 	const id = params.get("id") ?? "";
 	document.title = "recall";
 	const back = el("button", { class: "button quiet", type: "button", onclick: () => (depth > 0 ? history.back() : navigate("/")) }, "← Back");
 	paint(el("div", { class: "item" }, el("div", {}, back), wait()));
 
 	const data = await api(`/source?${new URLSearchParams({ id })}`);
+	if (!live()) return; // another page was opened meanwhile: its title stays
 	document.title = `${data.title || "Item"} · recall`;
 	const web = /^https?:\/\//i.test(data.id) && URL.canParse(data.id) ? data.id : null;
 	const tags = (data.tags ?? []).filter((tag) => !["memory", "event"].includes(tag));
@@ -863,8 +874,37 @@ const TABS = { "/": "home", "/search": "search", "/memories": "memories", "/time
 let turn = 0; // which page load is current; an older one must not paint
 let depth = 0; // pages opened inside the app, so Back knows whether there is one to go back to
 
-async function show({ focus = false } = {}) {
+// On Back the browser puts the scroll where it was before the page's data has arrived, while the
+// page is still a short placeholder, and so loses the place. Each entry in the history keeps its
+// own place instead, and show() returns to it once the page is whole.
+history.scrollRestoration = "manual";
+let placing = false; // a place is waiting to be returned to: scrolling until then is not the reader's
+let noting;
+
+function notePlace() {
+	clearTimeout(noting);
+	try {
+		history.replaceState({ ...history.state, y: Math.round(scrollY) }, "");
+	} catch {
+		// Safari allows only so many of these in a short time. The next pause in scrolling notes it.
+	}
+}
+
+addEventListener("scroll", () => {
+	clearTimeout(noting);
+	noting = setTimeout(() => { if (!placing) notePlace(); }, 150);
+}, { passive: true });
+
+/** Change the page with a short cross-fade (app.css) where the browser has view transitions. */
+function change(update) {
+	if (!document.startViewTransition) return update();
+	// Skipped when the tab is hidden or another change overtakes it; the page is changed all the same.
+	document.startViewTransition(() => { update(); }).ready.catch(() => {});
+}
+
+async function show({ focus = false, y = 0 } = {}) {
 	const mine = ++turn;
+	placing = y > 0;
 	const url = new URL(location.href);
 	const view = VIEWS[url.pathname];
 	const live = () => mine === turn;
@@ -876,6 +916,7 @@ async function show({ focus = false } = {}) {
 	}
 	if (focus) main.focus({ preventScroll: true });
 	if (!view) {
+		placing = false;
 		document.title = "Not found · recall";
 		return paint(el("div", { class: "notice" }, el("p", {}, el("strong", {}, "There is nothing at this address.")), el("a", { class: "button", href: "/" }, "Go to Home")));
 	}
@@ -884,13 +925,19 @@ async function show({ focus = false } = {}) {
 	} catch (error) {
 		if (!(error instanceof SignedOut)) paint(problem(error));
 	}
+	if (!live()) return;
+	if (y > 0) scrollTo(0, y);
+	placing = false;
 }
 
 function navigate(href) {
+	notePlace();
 	history.pushState({}, "", href);
 	depth++;
-	scrollTo(0, 0);
-	show({ focus: true });
+	change(() => {
+		scrollTo(0, 0);
+		show({ focus: true });
+	});
 }
 
 document.addEventListener("click", (event) => {
@@ -908,9 +955,12 @@ document.addEventListener("click", (event) => {
 	else navigate(to.pathname + to.search);
 });
 
-addEventListener("popstate", () => {
+// Back and Forward change the page at once: a phone animates its own swipe back, and a fade on
+// top of that would play twice.
+addEventListener("popstate", (event) => {
+	clearTimeout(noting);
 	depth = Math.max(0, depth - 1);
-	show();
+	show({ y: event.state?.y });
 });
 
 // Back online: reload a page that failed to load.
@@ -933,4 +983,4 @@ if ("serviceWorker" in navigator) {
 	}
 }
 
-show();
+show({ y: history.state?.y }); // after a reload, back to where the page was
