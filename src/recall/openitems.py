@@ -24,7 +24,8 @@ This module keeps what was settled, apart from the notes (collection `open_items
   or on a date), `check` (something not verified, with no action attached) or `idea` (an option
   nobody decided on). A day of sessions leaves about sixty items; the kind is what lets a
   reader see the dozen that need the owner first. Unverified caveats and ideas older than
-  AGE_DAYS are left out where assistants read the list, and stay on the app's Open page.
+  AGE_DAYS are left out where assistants read the list and on the app's Open page, which
+  says how many it left out and shows them on request.
 - An item is open while its note still lists it and no closure exists for it. A note rewritten
   when its session continues speaks for itself: what it no longer lists is gone, and a reworded
   item is a new item.

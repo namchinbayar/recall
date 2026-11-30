@@ -419,7 +419,10 @@ def test_open_items_groups_notes_newest_first():
     later = dict(at, now=datetime(2026, 11, 18, tzinfo=timezone.utc))      # session:a is now 9 days old, session:b 8
     aged = serve.open_items(None, {"days": 30}, **later)
     assert [n["kinds"] for n in aged["notes"]] == [["todo"], ["step"]]
-    assert [n["kinds"] for n in serve.open_items(None, {"days": 30, "all": True}, **later)["notes"]] == [["todo", "idea"], ["step", "check"]]
+    assert (fresh["hidden"], aged["hidden"]) == (0, 2)                    # and are counted, so a reader can say so
+    everything = serve.open_items(None, {"days": 30, "all": True}, **later)
+    assert [n["kinds"] for n in everything["notes"]] == [["todo", "idea"], ["step", "check"]] and everything["hidden"] == 0
+    assert serve.open_items(None, {"days": 30, "kinds": ["step"]}, **later)["hidden"] == 0   # only of the kinds asked for
     only = serve.open_items(None, {"days": 30, "kinds": ["step"]}, **at)
     assert [n["source"] for n in only["notes"]] == ["session:a"] and only["notes"][0]["items"] == ["The Gmail connector needs reconnecting."]
 

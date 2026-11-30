@@ -250,18 +250,19 @@ def do_event_counts(since: str) -> dict:
     return {"since": since, "total": sum(kinds.values()), "kinds": dict(kinds.most_common())}
 
 
-def do_open(days: int) -> dict:
-    """What sessions left open and nothing has closed, newest session first."""
+def do_open(days: int, old: bool = False) -> dict:
+    """What sessions left open and nothing has closed, newest session first. Unverified caveats
+    and ideas older than a week are left out and counted in `hidden`, unless `old` asks for them."""
     from . import serve
 
-    out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": True})
+    out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": old})
     notes = [{
         "source": n["source"], "title": n["title"], "at": n["date"], "folder": n["folder"], "kind": n["kind"],
         "items": [{"id": i, "text": t, "kind": k} for i, t, k in zip(n["ids"], n["items"], n["kinds"])],
     } for n in out["notes"]]
     kinds = Counter(item["kind"] for n in notes for item in n["items"])
     return {"days": out["days"], "total": sum(kinds.values()), "notes": notes,
-            "kinds": {k: kinds[k] for k in openitems.KIND_ORDER if kinds[k]}}
+            "kinds": {k: kinds[k] for k in openitems.KIND_ORDER if kinds[k]}, "hidden": out.get("hidden", 0)}
 
 
 def do_open_done(item: str, how: str, why: str) -> dict:
@@ -424,7 +425,7 @@ def register(server, verifier) -> None:
 
     @route("/open", "GET", READ)
     async def open_list(request: Request) -> dict:
-        return await run(do_open, _int(request, "days", 14, 1, 90))
+        return await run(do_open, _int(request, "days", 14, 1, 90), _flag(request, "old"))
 
     @route("/open/closed", "GET", READ)
     async def open_closed(request: Request) -> dict:

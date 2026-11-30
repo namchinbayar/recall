@@ -61,9 +61,10 @@ paste them into a prompt (the private homepage's detail drawers).
 most 90), newest first, and returns the bullets under each note's "## Still
 open" heading, without the ones a later session settled (openitems.py):
 {"ok": true, "notes": [{source, title, date, folder, kind, items: [...],
-ids: [...], kinds: [...]}]}. Each item's kind is step, todo, waiting, check,
-idea or other; steps come first, and unverified caveats and ideas older than a
-week are left out unless "all" is true. "kinds": ["step"] keeps only those.
+ids: [...], kinds: [...]}], "hidden": 0}. Each item's kind is step, todo,
+waiting, check, idea or other; steps come first, and unverified caveats and
+ideas older than a week are left out unless "all" is true (`hidden` counts
+them). "kinds": ["step"] keeps only those.
 Notes with nothing open are left out. It only reads.
 """
 
@@ -242,8 +243,8 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
     only; vault entries are never session notes. `ids` and `kinds` run parallel to `items`.
 
     In each note the owner's own steps come first and unverified caveats and ideas last; those
-    two kinds are left out once they are older than a week unless the request says "all": true.
-    "kinds": [...] keeps only the named kinds. `store` answers which items are closed and what
+    two kinds are left out once they are older than a week unless the request says "all": true;
+    `hidden` says how many were left out that way. "kinds": [...] keeps only the named kinds. `store` answers which items are closed and what
     kind each one is (default: the database)."""
     from datetime import timedelta
 
@@ -256,7 +257,7 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
     kind_of = store.kinds([s.source for s in sessions if s.items]) if ids else {}
     wanted = {str(k) for k in req["kinds"]} if isinstance(req.get("kinds"), list) and req["kinds"] else None
     everything = bool(req.get("all"))
-    notes = []
+    notes, hidden = [], 0
     for s in sessions:
         left = []
         for i in s.items:
@@ -264,6 +265,7 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
             if i.id in gone or (wanted is not None and kind not in wanted):
                 continue
             if not everything and openitems.aged_out(kind, s.when, now):
+                hidden += 1
                 continue
             left.append((i.id, i.text))
         if not left:
@@ -280,7 +282,7 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
             "kinds": [kind_of.get(item_id, openitems.OTHER) for item_id, _ in left],
         })
     notes.sort(key=lambda n: n["date"] or "", reverse=True)
-    return {"ok": True, "days": days, "notes": notes[:limit]}
+    return {"ok": True, "days": days, "notes": notes[:limit], "hidden": hidden}
 
 
 def catch_up(settings: Settings, days: int = 7, now: datetime | None = None, with_profile: bool = True,

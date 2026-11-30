@@ -62,7 +62,7 @@ def calls(monkeypatch):
     fake("do_event_counts", {"since": "24h", "total": 0, "kinds": {}})
     fake("do_profile", {"text": "", "written": None})
     fake("do_status", {"memories": 3})
-    fake("do_open", lambda days: {"days": days, "total": 0, "notes": []})
+    fake("do_open", lambda days, old: {"days": days, "total": 0, "notes": []})
     fake("do_open_done", lambda item, how, why: {"closed": {"id": item, "text": "x"}})
     fake("do_open_reopen", {"reopened": True})
     fake("do_open_closed", {"closed": []})
@@ -276,14 +276,14 @@ def test_reading_one_source_never_asks_for_vault_chunks(monkeypatch):
 
 def test_open_items_are_listed_closed_and_reopened_by_id(http, calls):
     assert http.get("/api/v1/open", headers=bearer()).json() == {"days": 14, "total": 0, "notes": []}
-    assert http.get("/api/v1/open", params={"days": "999"}, headers=bearer()).json()["days"] == 90
+    assert http.get("/api/v1/open", params={"days": "999", "old": "1"}, headers=bearer()).json()["days"] == 90
     assert http.get("/api/v1/open/closed", params={"limit": "5"}, headers=bearer()).json() == {"closed": []}
 
     assert http.post(f"/api/v1/open/{OPEN}/done", headers=bearer()).json() == {"closed": {"id": OPEN, "text": "x"}}      # no body: done
     body = {"how": "dropped", "why": " not needed any more "}
     assert http.post(f"/api/v1/open/{OPEN}/done", headers=bearer(), json=body).status_code == 200
     assert http.post(f"/api/v1/open/{OPEN}/reopen", headers=bearer()).json() == {"reopened": True}
-    assert calls == [("do_open", 14), ("do_open", 90), ("do_open_closed", 5), ("do_open_done", OPEN, "done", ""),
+    assert calls == [("do_open", 14, False), ("do_open", 90, True), ("do_open_closed", 5), ("do_open_done", OPEN, "done", ""),
                      ("do_open_done", OPEN, "dropped", "not needed any more"), ("do_open_reopen", OPEN)]
 
     for path, kwargs in ((f"/api/v1/open/{MEMORY}/done", {}), ("/api/v1/open/open:XYZ/reopen", {}),
@@ -310,10 +310,12 @@ def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
               "items": ["Sign in.", "Nothing is pushed."], "ids": ["open:ba9876543210", OPEN], "kinds": ["step", "check"]}]
     monkeypatch.setattr(api.mcp_server, "_settings", lambda: None)
     asked = []
-    monkeypatch.setattr(serve, "open_items", lambda settings, req: asked.append(req) or {"ok": True, "days": req["days"], "notes": notes})
-    out = api.do_open(30)
-    assert (out["days"], out["total"], out["kinds"]) == (30, 2, {"step": 1, "check": 1})
-    assert asked[0]["all"] is True                       # the page shows everything; it filters by kind itself
+    monkeypatch.setattr(serve, "open_items", lambda settings, req: asked.append(req) or {
+        "ok": True, "days": req["days"], "notes": notes, "hidden": 0 if req["all"] else 3})
+    out = api.do_open(30, old=True)
+    assert (out["days"], out["total"], out["kinds"], out["hidden"]) == (30, 2, {"step": 1, "check": 1}, 0)
+    assert asked[0]["all"] is True                       # asked for: the caveats and ideas older than a week too
+    assert api.do_open(30)["hidden"] == 3 and asked[1]["all"] is False   # by default they are left out and counted
     assert asked[0]["limit"] == serve.OPEN_LIMIT[1] >= 1000   # and every session of the window, not the first hundred
     assert out["notes"][0] == {"source": "session:a", "title": "Older work", "at": "2026-11-08T12:00:00+00:00", "folder": "~/x",
                                "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},

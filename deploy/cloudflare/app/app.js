@@ -710,7 +710,9 @@ async function item({ params, paint, live }) {
 // ----- open items ------------------------------------------------------------
 // What sessions left open and nothing has closed. Done takes an item off the list on the
 // server; the row stays where it is with Undo until the page is left, and the Closed list
-// keeps every closure with Reopen, so nothing depends on a message that disappears.
+// keeps every closure with Reopen, so nothing depends on a message that disappears. Unverified
+// notes and ideas older than a week are left out until asked for: they are caveats and options,
+// not tasks, and there are many of them.
 
 const CLOSED_BY = { hand: "by hand", app: "in the app", assistant: "through an assistant" };
 // The kinds an item can have, in the order they are offered. "step" is what only you can do.
@@ -722,6 +724,7 @@ const openKindName = (kind) => OPEN_KINDS.find(([value]) => value === kind)?.[1]
 async function openItems({ params, paint }) {
 	const showing = params.get("show") === "closed" ? "closed" : "open";
 	const days = params.get("days") === "90" ? 90 : 14;
+	const old = params.get("old") === "1";
 	document.title = `${showing === "closed" ? "Closed" : "Open"} items · recall`;
 	const head = (total) => el("div", { class: "page-head" },
 		el("h1", {}, "Open items"),
@@ -740,16 +743,17 @@ async function openItems({ params, paint }) {
 		return load();
 	}
 
-	const data = await api(`/open?days=${days}`);
+	const data = await api(`/open?days=${days}${old ? "&old=1" : ""}`);
 	const tally = { ...(data.kinds ?? {}) };
 	let total = data.total ?? 0;
 	// Your own steps first: they are what the list is for. Everything else is one tap away.
 	const asked = params.get("kind");
 	const kind = asked === "all" || OPEN_KINDS.some(([value]) => value === asked) ? asked : (tally.step ? "step" : "all");
-	const link = (to, span = days) => {
+	const link = (to, span = days, older = old) => {
 		const query = new URLSearchParams();
 		if (to !== "step") query.set("kind", to);
 		if (span !== 14) query.set("days", String(span));
+		if (older) query.set("old", "1");
 		return query.size ? `/open?${query}` : "/open";
 	};
 	const kinds = () => chips(kind, [
@@ -773,12 +777,22 @@ async function openItems({ params, paint }) {
 	const other = days === 14
 		? el("a", { href: link(kind, 90) }, "Show the last 90 days")
 		: el("a", { href: link(kind, 14) }, "Show the last 14 days");
+	const hidden = data.hidden ?? 0;
+	const older = old
+		? el("p", { class: "small muted open-foot" }, "Showing unverified notes and ideas older than a week too. ",
+			el("a", { href: link(kind, days, false) }, "Hide them"))
+		: hidden
+			? el("p", { class: "small muted open-foot" },
+				`${count(hidden)} unverified ${hidden === 1 ? "note or idea" : "notes and ideas"} older than a week ${hidden === 1 ? "is" : "are"} hidden. `,
+				el("a", { href: link(kind, days, true) }, hidden === 1 ? "Show it" : "Show them"))
+			: null;
 	paint(head(total),
 		total ? kinds() : null,
 		notes.length
 			? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all")))
 			: empty(total ? "Nothing of this kind is open." : `Nothing is open from the last ${data.days ?? days} days.`),
-		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other));
+		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other),
+		older);
 }
 
 function openNote(note, changed, labelled) {

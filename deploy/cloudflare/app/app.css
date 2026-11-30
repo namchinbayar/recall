@@ -329,6 +329,7 @@ main {
 .open-row.closed p:first-child { color: var(--muted); text-decoration: line-through; }
 .page-head + .chips { margin-block-end: 14px; }
 .open-foot { margin-block-start: 18px; }
+.open-foot + .open-foot { margin-block-start: 6px; }
 .open-foot a { color: var(--blue); }
 
 /* ----- lists ------------------------------------------------------------------ */
