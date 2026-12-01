@@ -330,6 +330,8 @@ def on_prompt(event: dict[str, Any], config: dict[str, Any], ask: Ask) -> str:
                    "max_chars": config["max_chars"], "include_events": config["include_events"],
                    "exclude_tags": config["exclude_tags"], "session_id": session,
                    "seen": state["seen"], "previous": state["previous"]}
+        if cwd := str(event.get("cwd") or ""):
+            request["folder"] = project(folder(cwd))     # a prompt in a project rarely names it; recall adds the name
         if config["skip_project_files"] and (away := at_hand(str(event.get("cwd") or ""))):
             request["exclude_sources"] = away
         try:

@@ -14,9 +14,9 @@ One JSON object per line in, one per line out:
      "max_chars": 400, "include_events": true, "session_id": "...",
      "exclude_tags": ["hermes-memory", "desktop-notification", "digest"]}
 
-`context` runs the normal hybrid search with a small rerank pool, keeps only
-hits the reranker scores at or above `min_score`, and returns them as short
-excerpts: {"ok": true, "count": 2, "text": "...", "scores": [0.91, 0.74]};
+`context` turns the message into one to three searches (rewrite.py), runs the
+normal hybrid search for each, keeps only hits the reranker scores at or above
+`min_score`, and returns them as short excerpts: {"ok": true, "count": 2, "text": "...", "scores": [0.91, 0.74]};
 count 0 means nothing relevant enough, which is the common and correct answer
 for small talk. With `include_events`, past Hermes exchanges can come back
 too; `exclude_tags` keeps whole kinds of material (notifications, say) out of
@@ -53,7 +53,12 @@ would only take a place from something it cannot see.
 
 `context` replies also carry `items`, the same hits as structured objects
 ({label, date, source, text, score}) for callers that render them rather than
-paste them into a prompt (the private homepage's detail drawers).
+paste them into a prompt (the private homepage's detail drawers), and `queries`,
+what was searched for.
+
+`folder` is the folder the asking session runs in ("~/Projects/recall"). A
+message typed inside a project rarely names it ("could the layout be simpler?"),
+so the project's name is searched with it.
 
     {"op": "open_items", "days": 14, "limit": 30}
 
@@ -80,7 +85,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import openitems, search
+from . import openitems, rewrite, search
 from .openitems import rejoin, still_open  # noqa: F401  (their old home; other modules and tests reach them here)
 from .agent.tools import excerpt
 from .config import Settings
@@ -88,7 +93,10 @@ from .stream import spool
 
 MAX_QUERY = 1_000
 MAX_STORE = 6_000    # characters kept from each side of a stored exchange
-POOL = 12            # candidates sent to the reranker: a third of a normal search, a third of the tokens
+# Candidates sent to the reranker for each search. It was 12, to save tokens; measured 2026-11-30 on
+# 46 everyday prompts, 12 recalled the right note for 31, 30 for 35 and 60 for 36, at 0.26, 0.29 and
+# 0.32 seconds a prompt. The note is often there and simply not among the first twelve.
+POOL = 40
 LIMITS = {"limit": (1, 10, 4), "max_chars": (100, 2_000, 400)}   # (min, max, default)
 MIN_SCORE = 0.55   # measured: relevant prompts score 0.6+ at the top, unrelated ones 0.3 to 0.45
 FOLLOW_UP_WORDS = 8  # a message shorter than this is searched together with the one before it
@@ -116,33 +124,73 @@ def hit_id(h: search.Hit) -> str:
     return f"{h.source}#{h.chunk_index}"
 
 
-def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]] | None = None) -> dict:
-    empty = {"ok": True, "count": 0, "text": "", "scores": [], "ids": [], "items": []}
+def _searches(settings: Settings, query: str, previous: str, folder: str, whole: str) -> list[str]:
+    def profile_text() -> str:
+        try:
+            return str(profile(settings).get("text") or "")
+        except Exception:               # no profile is no reason to recall nothing
+            return ""
+
+    return rewrite.queries(query, previous, folder, whole, profile_text)
+
+
+def _find_each(run: Callable[[str], list[search.Hit]], queries: list[str]) -> list[tuple[search.Hit, str]]:
+    """Every search's hits with the search that found each, a chunk once and with its best score.
+    One search: best first. Several: the best hit of each search first, so that a message about
+    two things gets both and the stronger subject cannot take every place, then the rest by score."""
+    if len(queries) == 1:
+        return [(h, queries[0]) for h in run(queries[0])]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        found = list(pool.map(run, queries))
+    best: dict[str, tuple[search.Hit, str]] = {}
+    for q, hits in zip(queries, found):
+        for h in hits:
+            if hit_id(h) not in best or h.score > best[hit_id(h)][0].score:
+                best[hit_id(h)] = (h, q)
+    first = dict.fromkeys(hit_id(hits[0]) for hits in found if hits)
+    rest = sorted((pair for key, pair in best.items() if key not in first), key=lambda pair: pair[0].score, reverse=True)
+    return [best[key] for key in first] + rest
+
+
+def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]] | None = None,
+            searches: Callable[..., list[str]] | None = None) -> dict:
+    """`searches` turns the message into what is searched for (rewrite.py); `find` runs one search."""
+    empty = {"ok": True, "count": 0, "text": "", "scores": [], "ids": [], "items": [], "queries": []}
     query = " ".join(str(req.get("query") or "").split())[:MAX_QUERY]
     if not query:
         return empty
     previous = " ".join(str(req.get("previous") or "").split())[:300]
+    folder = " ".join(str(req.get("folder") or "").split())[:200]
+    whole = query
     if previous and previous != query and len(query.split()) < FOLLOW_UP_WORDS:
-        query = f"{previous} {query}"[:MAX_QUERY]
+        whole = f"{previous} {query}"[:MAX_QUERY]
     limit, max_chars = _clamp(req, "limit"), _clamp(req, "max_chars")
     try:
         min_score = float(req.get("min_score", MIN_SCORE))
     except (TypeError, ValueError):
         min_score = MIN_SCORE
-    if len(query.split()) < SHORT_WORDS:        # "and why?" matches a little of everything
+    if len(whole.split()) < SHORT_WORDS:        # "and why?" matches a little of everything
         min_score += SHORT_EXTRA
     skip = {str(t) for t in req.get("exclude_tags") or []}
     session = str(req.get("session_id") or "")
     seen = {str(i) for i in (req.get("seen") or [])[:MAX_SEEN]}
     listed = req.get("exclude_sources")
     away = tuple(p for p in (listed if isinstance(listed, list) else [])[:MAX_AWAY] if isinstance(p, str) and p)
-    hits = (find or search.search)(
-        settings, query, limit=limit * 2 + min(len(seen), limit) + (limit if away else 0),
-        include_events=bool(req.get("include_events")),
-        pool=POOL, exclude_tags=sorted(skip), cap=2,
-    )
+    asked = [q[:MAX_QUERY] for q in (searches or _searches)(settings, query, previous, folder, whole)]
+    if not asked:                               # the message names nothing recall could hold
+        return empty
+
+    def run(q: str) -> list[search.Hit]:
+        return (find or search.search)(
+            settings, q, limit=limit * 2 + min(len(seen), limit) + (limit if away else 0),
+            include_events=bool(req.get("include_events")),
+            pool=POOL, exclude_tags=sorted(skip), cap=2,
+        )
+
     keep, per_source = [], {}
-    for h in hits:                      # best first; at most two excerpts from one source
+    for h, q in _find_each(run, asked):     # best first; at most two excerpts from one source
         if h.score < min_score or skip & set(h.tags) or per_source.get(h.source, 0) >= 2:
             continue
         if session and h.session == session:    # the asking conversation's own earlier turns
@@ -152,11 +200,12 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
         if away and h.source.startswith(away):  # material the caller has at hand
             continue
         per_source[h.source] = per_source.get(h.source, 0) + 1
-        keep.append(h)
+        keep.append((h, q))
         if len(keep) == limit:
             break
+    keep.sort(key=lambda pair: pair[0].score, reverse=True)     # several searches took turns: best first again
     lines, items = [], []
-    for h in keep:
+    for h, q in keep:
         day = f"{h.created_at.astimezone():%Y-%m-%d}" if h.created_at else ""
         text = h.text
         if "memory" in h.tags:
@@ -166,11 +215,11 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
         else:
             label = h.title
         when = f", {day}" if day and day not in label else ""
-        clip = ' '.join(excerpt(text, query, max_chars).split())
+        clip = ' '.join(excerpt(text, q, max_chars).split())
         lines.append(f"- {label}{when}: {clip}")
         items.append({"label": label, "date": day or None, "source": h.source, "text": clip, "score": round(h.score, 3)})
-    return {"ok": True, "count": len(keep), "text": "\n".join(lines), "scores": [round(h.score, 3) for h in keep],
-            "ids": [hit_id(h) for h in keep], "items": items}
+    return {"ok": True, "count": len(keep), "text": "\n".join(lines), "scores": [round(h.score, 3) for h, _ in keep],
+            "ids": [hit_id(h) for h, _ in keep], "items": items, "queries": asked}
 
 
 def turn(settings: Settings, req: dict, record: Callable[[dict], str] | None = None) -> dict:

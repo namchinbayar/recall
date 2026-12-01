@@ -46,6 +46,10 @@ RECORD_MARGIN = float(os.environ.get("RECALL_RECORD_MARGIN", "0.075"))
 # A window listed without a subject: what they worked on first, then what they told an assistant, then the rest.
 BROWSE_ORDER = ("session-note", "memory")
 BROWSE_CHUNKS = 400     # read at most this many chunks of a window listed without a subject
+# The fewest candidates the reranker reads. It was 30; measured with `recall eval` on 2026-11-30, 30 put
+# the answer first for 114 of 122 questions and missed 2 outright, 60 put it first for 116 and missed none:
+# the reranker ranks a right answer first when it gets to read it, so the first stage should hand it more.
+POOL_FLOOR = 60
 
 
 @dataclass
@@ -300,7 +304,7 @@ def search(
     is set or tags are given, so they don't crowd out saved material. `exclude_tags`
     drops chunks with any of those tags before ranking, so they take no place among
     the candidates. `pool` is how many candidates the reranker reads (default: four
-    per result, at least 30).
+    per result, at least POOL_FLOOR).
 
     `when` reads a time phrase out of the query (see when.py); `since` and `until`
     set the window directly and win over it. `cap` is how many chunks of one source
@@ -316,7 +320,7 @@ def search(
         return out
     query = rest if window is not None and rest else query
     vector = embed.embed_query(settings, query)
-    n = max(pool, limit) if pool else max(limit * 4, 30)
+    n = max(pool, limit) if pool else max(limit * 4, POOL_FLOOR)
     found = candidates(settings, query, vector, n, tags, include_events, exclude_tags, window)
     use_rerank = rerank and bool(settings.rerank_model)
     ranked = rank(query, found, len(found), (lambda q, docs: embed.rerank(settings, q, docs)) if use_rerank else None)

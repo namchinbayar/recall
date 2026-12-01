@@ -332,12 +332,32 @@ Three parts:
 - `recall serve` (`recall-serve.service`) holds the database and Voyage
   connections and answers on a Unix socket only this user can open
   (`$XDG_RUNTIME_DIR/recall.sock`). A request is one JSON line:
-  `{"op": "context", "query": "..."}`. It runs the normal hybrid search with a
-  smaller rerank pool (12 candidates instead of 30) and returns only what the
-  reranker scores at 0.55 or higher, as short excerpts. On a test set,
-  questions about saved material scored 0.6 to 0.9 at the top and unrelated
-  prompts 0.3 to 0.45, so small talk gets nothing. A warm request takes about
-  0.3 to 0.5 seconds.
+  `{"op": "context", "query": "..."}`. It runs the normal hybrid search (the
+  reranker reads 40 candidates) and returns only what the reranker scores at
+  0.55 or higher, as short excerpts. On a test set, questions about saved
+  material scored 0.6 to 0.9 at the top and unrelated prompts 0.3 to 0.45, so
+  small talk gets nothing. A warm request takes about 0.3 to 0.5 seconds.
+
+  A message typed to an assistant is not a search query, so it is turned into
+  one to three searches first (`rewrite.py`). A request may carry `folder`, the
+  folder the session runs in: a message inside a project rarely names it
+  ("could the layout be simpler?"), so the project's name is searched with it.
+  A message with two subjects ("fix the chime, and also the backup did not
+  run") is also searched one subject at a time, and each subject's best hit
+  gets a place before the rest are filled by score.
+
+  `RECALL_REWRITE_MODEL` (unset: off) hands this to a small model, for example
+  `claude-haiku-5-5`. It reads the message, the one before it, the folder and
+  the profile, and writes up to two more searches in the words a note would
+  use ("the speaker" becomes the device's name); they run next to the message
+  as typed. When it finds that the message names nothing a note could cover
+  ("rename that variable"), nothing is searched. Measured on 56 everyday
+  prompts: without it the right note came back for 37 of 46 and 7 of 10
+  unrelated prompts stayed quiet; with it 40 of 46 and 10 of 10, at about one
+  second more per prompt (1.4 s instead of 0.3 s). It needs `ANTHROPIC_API_KEY`
+  and sends each message to that API, so an instance whose conversations must
+  stay on this machine leaves it off. `RECALL_REWRITE_TIMEOUT` (default 1.5
+  seconds) is how long it may take before the plain way is used instead.
 - `contrib/hermes-memory/recall/` is the Hermes plugin. It needs only the
   socket: no keys, no Python packages. It adds no tools (the MCP server
   provides them). If recall is down or slow, the turn goes on without it. It
@@ -381,7 +401,8 @@ the same socket:
   added once per conversation, a short follow-up is searched with the prompt
   before it, an acknowledgement or a bare slash command is not searched. Files
   of the project Claude is working in are left out (`exclude_sources`): it
-  reads those itself.
+  reads those itself. The folder is sent along (`folder`), so a prompt that
+  does not name the project it is typed in is still searched with its name.
 - **End of turn:** the prompt and Claude's closing message go to `turn` with
   agent `claude`, so `recall learn` keeps facts from Claude sessions too.
 
@@ -520,7 +541,7 @@ by the main instance, so turn those off for the profile.
   `learn.py` turns quiet Hermes conversations into facts, a note and the
   profile; `doctor.py` runs the health checks and decides when to alert;
   `serve.py` answers context requests on a local socket.
-- `search.py` retrieves 30+ candidates with `$rankFusion` over Atlas Vector
+- `search.py` retrieves 60+ candidates with `$rankFusion` over Atlas Vector
   Search (meaning) and Atlas Search full text on `title` and `text` (exact
   words: names, ids, error strings), reranks them with Voyage `rerank-3`, and
   adds a small recency bonus (`RECALL_RECENCY_WEIGHT`, default 0.05, halving

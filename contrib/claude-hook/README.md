@@ -20,7 +20,7 @@ session starts, so sessions already open keep running without them.
 | hook | event | what it does | waits? |
 |---|---|---|---|
 | `start` | SessionStart | adds the profile and this folder's open items | under 0.2 s |
-| `prompt` | UserPromptSubmit | adds what recall holds on the prompt | 0.3 to 0.5 s warm, 3 s at most |
+| `prompt` | UserPromptSubmit | adds what recall holds on the prompt | 0.3 to 0.5 s warm (about 1.4 s when `recall serve` has `RECALL_REWRITE_MODEL` set), 3 s at most |
 | `stop` | Stop | hands the exchange to recall for learning | no (`async`) |
 
 Optional settings in `~/.config/recall/claude-hook.toml`:

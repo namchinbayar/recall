@@ -88,6 +88,9 @@ def test_files_of_the_project_claude_is_in_are_not_recalled(hook, tmp_path):
     ask = lambda cwd: (call(hook, "prompt", recall, prompt="How does the sink start after a reboot?", cwd=cwd), recall.asked[-1])[1]
     assert ask(str(home / "Projects" / "app"))["exclude_sources"] == [f"file:{home}/Projects/app/"]
     assert ask(str(home / "Projects" / "app" / ".claude" / "worktrees" / "fix-1"))["exclude_sources"] == [f"file:{home}/Projects/app/"]
+    assert ask(str(home / "Projects" / "app"))["folder"] == "~/Projects/app"              # recall searches with the project's name
+    assert ask(str(home / "Projects" / "app" / ".claude" / "worktrees" / "fix-1"))["folder"] == "~/Projects/app"
+    assert ask(str(home))["folder"] == "~" and "folder" not in ask("")
     for everything in (str(home), str(home) + "/", str(tmp_path), "/", "", "relative/path"):   # home or above it: nothing is "the project"
         assert "exclude_sources" not in ask(everything)
     (tmp_path / "claude-hook.toml").write_text("skip_project_files = false\n")
