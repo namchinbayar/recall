@@ -154,6 +154,36 @@ def http(settings):
         yield client
 
 
+def test_a_mail_is_taken_only_from_the_worker_that_holds_the_containers_key(http, monkeypatch):
+    seen, verdicts = [], []
+
+    def accept(settings, raw, verified=False, keep_files=True):
+        seen.append(raw)
+        verdicts.append(verified)
+        if raw == b"spam":
+            raise online.mail.Refused("this address only saves mail from its owner")
+        return online.mail.Result(saved=[{"id": "note:abc", "title": "Lease", "chunks": 1}],
+                                  originals=[online.mail.Original("mail/0123456789abcdef/a.pdf", "a.pdf", "application/pdf", b"%PDF-1")])
+
+    monkeypatch.setattr(online.mail, "accept", accept)
+    monkeypatch.setattr(online.mcp_server, "_settings", lambda: None)
+    key = "k" * 40
+    assert http.post("/internal/mail", content=b"mail", headers={"authorization": f"Bearer {key}"}).status_code == 404   # no key set
+    monkeypatch.setenv("RECALL_INTERNAL_KEY", key)
+    assert http.post("/internal/mail", content=b"mail").status_code == 404
+    assert http.post("/internal/mail", content=b"mail", headers={"authorization": "Bearer " + "x" * 40}).status_code == 404
+    assert seen == []
+    ok = http.post("/internal/mail", content=b"mail", headers={"authorization": f"Bearer {key}"})
+    assert ok.status_code == 200 and ok.json()["saved"][0]["id"] == "note:abc"
+    assert ok.json()["originals"] == [{"key": "mail/0123456789abcdef/a.pdf", "filename": "a.pdf",
+                                       "content_type": "application/pdf", "data": "JVBERi0x"}]
+    http.post("/internal/mail", content=b"mail", headers={"authorization": f"Bearer {key}", "x-mail-verified": "agentmail"})
+    http.post("/internal/mail", content=b"mail", headers={"authorization": f"Bearer {key}", "x-mail-verified": "someone"})
+    assert verdicts == [False, True, False]                 # only a receiver recall knows vouches for a mail
+    no = http.post("/internal/mail", content=b"spam", headers={"authorization": f"Bearer {key}"})
+    assert no.status_code == 422 and no.json() == {"ok": False, "error": "this address only saves mail from its owner"}
+
+
 def test_without_a_token_the_server_points_to_the_sign_in(http):
     resp = http.post("/mcp", json=INITIALIZE, headers=HEADERS)
     assert resp.status_code == 401

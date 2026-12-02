@@ -218,16 +218,19 @@ def do_sources(limit: int) -> dict:
 def do_source(source: str) -> dict:
     rows = list(db.chunks(mcp_server._settings())
                 .find({"source": source, "tags": {"$ne": HIDDEN}},
-                      {"_id": 0, "title": 1, "text": 1, "tags": 1, "created_at": 1, "chunk_index": 1})
+                      {"_id": 0, "title": 1, "text": 1, "tags": 1, "created_at": 1, "chunk_index": 1, "original": 1})
                 .sort("chunk_index", 1).limit(SOURCE_CHUNKS))
     if not rows:
         raise Refused(404, "nothing saved under that id")
     first = rows[0]
-    return {
+    out = {
         "id": source, "title": first["title"], "kind": kind_of(source, first.get("tags") or []),
         "tags": first.get("tags") or [], "at": _when(first.get("created_at")),
         "chunks": [r["text"] for r in rows],
     }
+    if isinstance(kept := first.get("original"), dict) and kept.get("key"):     # a mailed file: the Worker has it (R2)
+        out["original"] = {name: kept.get(name) for name in ("key", "filename", "content_type", "size")}
+    return out
 
 
 def do_events(since: str, source: str | None, limit: int) -> dict:

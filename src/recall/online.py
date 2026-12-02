@@ -25,6 +25,7 @@ open and add encrypted vault entries, with the key given to this server as RECAL
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
 import json
@@ -47,7 +48,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import api, db, mcp_server, serve
+from . import api, db, mail, mcp_server, serve
 
 log = logging.getLogger("recall.online")
 
@@ -290,6 +291,33 @@ def build(settings: OnlineSettings, verifier: object | None = None) -> MCPServer
         except Exception as exc:  # recall unconfigured: the caller goes on without memory
             return JSONResponse({"ok": False, "error": type(exc).__name__}, status_code=503)
         return JSONResponse(await anyio.to_thread.run_sync(serve.answer, settings_, line))
+
+    @server.custom_route("/internal/mail", methods=["POST"])
+    async def mail_route(request: Request) -> JSONResponse:
+        """A mail for recall's address, whole, from the Worker that received it (mail.py). The
+        Worker and this server share a key made when the container started (RECALL_INTERNAL_KEY);
+        without it this address answers nobody."""
+        key = os.environ.get("RECALL_INTERNAL_KEY", "")
+        if len(key) < 32 or not hmac.compare_digest(bearer(request).encode(), key.encode()):
+            return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+        raw = await request.body()
+        try:
+            # The Worker says who received the mail; a receiver named here hands over only what it found authentic.
+            verified = request.headers.get("x-mail-verified", "") in mail.VERIFYING
+            keeps = request.headers.get("x-mail-keeps-files", "") == "1"    # the Worker has a bucket for them
+            result = await anyio.to_thread.run_sync(
+                functools.partial(mail.accept, mcp_server._settings(), raw, verified=verified, keep_files=keeps))
+        except mail.Refused as exc:
+            log.info("mail refused: %s", exc)
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+        except BaseException as exc:    # the database or the embedding service, or a missing setting
+            log.warning("mail not saved (%s)", type(exc).__name__)
+            return JSONResponse({"ok": False, "error": "recall could not save this mail right now; send it again in a few minutes"},
+                                status_code=503)
+        log.info("mail saved: %d source(s), %d file(s), %d skipped", len(result.saved), len(result.originals), len(result.skipped))
+        return JSONResponse({"ok": True, "saved": result.saved, "skipped": result.skipped, "originals": [
+            {"key": o.key, "filename": o.filename, "content_type": o.content_type, "data": base64.b64encode(o.data).decode()}
+            for o in result.originals]})
 
     @server.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request) -> JSONResponse:

@@ -779,6 +779,8 @@ async function item({ params, paint, live }) {
 	if (!live()) return; // another page was opened meanwhile: its title stays
 	document.title = `${data.title || "Item"} · recall`;
 	const web = /^https?:\/\//i.test(data.id) && URL.canParse(data.id) ? data.id : null;
+	// A file that came by mail is kept as it arrived; the server hands it over to this sign-in only.
+	const kept = typeof data.original?.key === "string" ? `${API}/original?${new URLSearchParams({ key: data.original.key })}` : null;
 	const tags = (data.tags ?? []).filter((tag) => !["memory", "event"].includes(tag));
 	const texts = data.chunks ?? [];
 	paint(win({ name: kindName(data.kind), tone: toneOf(data.kind), heading: "p", cls: "page", count: day(data.at) },
@@ -787,6 +789,7 @@ async function item({ params, paint, live }) {
 			el("h1", {}, data.title || "Untitled"),
 			tags.length ? el("div", { class: "tags" }, tags.map((tag) => el("span", {}, tag))) : null,
 			web ? el("p", {}, el("a", { class: "button", href: web, target: "_blank", rel: "noopener noreferrer" }, "Open the original")) : null,
+			kept ? el("p", {}, el("a", { class: "button", href: kept, target: "_blank", rel: "noopener noreferrer" }, "Open the original")) : null,
 			texts.map((text) => rich(text)),
 			texts.length >= 200 ? el("p", { class: "small muted" }, "Showing the first 200 parts.") : null)));
 }

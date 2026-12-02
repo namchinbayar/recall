@@ -267,7 +267,11 @@ def test_reading_one_source_never_asks_for_vault_chunks(monkeypatch):
     monkeypatch.setattr(api.db, "chunks", lambda _settings: chunks)
     out = api.do_source("note:abc")
     assert chunks.query == {"source": "note:abc", "tags": {"$ne": "vault"}}
-    assert (out["title"], out["kind"], out["chunks"]) == ("Setup", "note", ["one", "two"])
+    assert (out["title"], out["kind"], out["chunks"]) == ("Setup", "note", ["one", "two"]) and "original" not in out
+    chunks.rows[0]["original"] = {"key": "mail/0123456789abcdef/a.pdf", "filename": "a.pdf", "content_type": "application/pdf",
+                                  "size": 6, "more": "x"}
+    assert api.do_source("mail:0123456789abcdef")["original"] == {
+        "key": "mail/0123456789abcdef/a.pdf", "filename": "a.pdf", "content_type": "application/pdf", "size": 6}
     chunks.rows = []
     with pytest.raises(api.Refused) as exc:
         api.do_source("vault:bank")

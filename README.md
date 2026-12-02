@@ -881,6 +881,31 @@ button on each item and the closed ones under Closed, where Reopen puts one back
 home screen. `node deploy/cloudflare/preview.mjs` opens it on this machine with sample
 data and no sign-in.
 
+### Saving by mail
+
+The online server can have an address of its own (`deploy/cloudflare`, "Saving by mail").
+What is sent there is saved (`src/recall/mail.py`):
+
+- The text of a mail becomes a note titled by its subject, tagged `email`. Forwarding a
+  mail keeps it as it arrived.
+- A mail whose whole text is one link saves the page behind the link, as
+  `recall add <url>` does. This is the way to save a page from a phone.
+- Each attachment (up to 10 of 10 MB) becomes a source of its own, tagged `attachment`:
+  a PDF or a text file by what it says, anything else by its name and the mail it came
+  with. The file itself is kept as it arrived (an R2 bucket only the Worker reads), and
+  the item's page in the apps has "Open the original". A PDF or a picture opens in
+  place; any other kind is handed over as a download.
+
+Only the addresses in `RECALL_MAIL_FROM` may save, and only mail the receiver found
+authentic: an AgentMail inbox hands over nothing it could not authenticate, and for a
+receiver that only marks its verdict recall reads the first `Authentication-Results`
+header, the one the receiving server put on top, and nothing the sender wrote. Mail
+from anyone else, mail over 10 MB, and text that looks like it holds a secret are
+refused: the message gets the label `recall-refused` in the inbox and the reason is
+in the Worker's log. A saved mail gets `recall-saved`, within about five minutes. An attachment whose
+text looks like it holds a secret (an EIN on an invoice counts) is left out while the
+rest of the mail is saved; the vault is the place for it.
+
 ## Event stream (Confluent Kafka)
 
 Events flow into the `events_raw` topic on the Confluent Cloud cluster
