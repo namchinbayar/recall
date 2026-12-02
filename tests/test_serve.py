@@ -158,6 +158,24 @@ def test_context_hands_the_message_its_folder_and_the_one_before_to_the_rewriter
     assert got == [("and why?", "Which monitor is the main one?", "~/Projects/recall", "Which monitor is the main one? and why?")]
 
 
+def test_context_keeps_a_message_from_the_model_when_asked_to(monkeypatch):
+    how = []
+    monkeypatch.setattr(serve.rewrite, "queries", lambda query, *a, model=True, **kw: how.append(model) or [query])
+    serve.context(None, {"query": "which terminal do I use"}, find)
+    serve.context(None, {"query": "which terminal do I use", "rewrite": False}, find)
+    assert serve.answer(None, json.dumps({"op": "context", "query": "which terminal do I use"}), find, plain=True)["ok"]
+    assert how == [True, False, False]          # by request, and always on the plain socket
+
+
+def test_serve_listens_on_a_plain_socket_too(server):
+    plain = serve.plain_socket_path(server)
+    for _ in range(100):
+        if plain.exists():
+            break
+        time.sleep(0.02)
+    assert plain.name == "recall-plain.sock" and plain.stat().st_mode & 0o777 == 0o600
+
+
 def test_context_says_which_memories_were_learned():
     facts = lambda *a, **kw: [hit("Sam's terminal is WezTerm", "Sam's terminal is WezTerm.", 0.9, ["hermes", "learned", "memory"], day=12),
                               hit("Sam runs niri", "Sam runs niri.", 0.8, ["memory"], day=10)]

@@ -20,7 +20,9 @@ Two ways, the second only when it is turned on:
    cover ("rename that variable"), nothing is searched at all. It gets RECALL_REWRITE_TIMEOUT seconds (default 1.5); a slow
    call, an error or a refusal falls back to the plain way, so a prompt never waits on it.
    Turning it on sends each message to that model's API, which is why an instance that must
-   keep its conversations to itself leaves it off.
+   keep its conversations to itself leaves it off. One caller can stay out while the rest use
+   it: a `context` request with "rewrite": false, and every request on `recall serve`'s plain
+   socket, is searched the plain way.
 """
 
 from __future__ import annotations
@@ -178,17 +180,18 @@ def with_model(query: str, previous: str = "", folder: str = "", profile: str = 
 
 def queries(query: str, previous: str = "", folder: str = "", whole: str | None = None,
             profile: Callable[[], str] | None = None,
-            ask: Callable[[str, str, str], str | None] | None = None) -> list[str]:
+            ask: Callable[[str, str, str], str | None] | None = None, model: bool = True) -> list[str]:
     """What to search for; nothing when a model judged that the message names nothing recall could hold.
 
     `whole` is the message already joined with the one before it (a short follow-up): it is
     searched as one and not taken apart again. With a model, the message as typed stays the
     first search and the model's come after it: its words find what the message did not name,
     and the message's own words find what the model left out. `profile` is only called when a
-    model is asked."""
+    model is asked. `model=False` is the plain way whatever is set: the caller's messages are
+    not to leave this machine."""
     name = project_name(folder)
     typed = _named(whole or query, name)
-    if model_name() or ask is not None:
+    if model and (model_name() or ask is not None):
         found = with_model(query, previous, folder, profile() if profile else "", ask)
         if found is not None:
             return _clean([typed, *found]) if found else []

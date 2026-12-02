@@ -46,6 +46,9 @@ uv run recall add ~/notes/niri.md --tag desktop --tag config
 cat snippet.txt | uv run recall add - --title "that snippet"
 uv run recall add paper.pdf
 uv run recall add https://example.com/paper.pdf   # a PDF at a URL is read as a PDF
+# A page that only fills in once its scripts run reads as nothing this way. With
+# CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_BROWSER_TOKEN set, such a page is loaded
+# again in a browser (Cloudflare Browser Run) and that text is saved.
 
 uv run recall search "how does the compositor reload its config"
 uv run recall search "sleep tracking" --tag health -n 10 --full
@@ -354,10 +357,20 @@ Three parts:
   ("rename that variable"), nothing is searched. Measured on 56 everyday
   prompts: without it the right note came back for 37 of 46 and 7 of 10
   unrelated prompts stayed quiet; with it 40 of 46 and 10 of 10, at about one
-  second more per prompt (1.4 s instead of 0.3 s). It needs `ANTHROPIC_API_KEY`
+  second more per prompt (1.4 s instead of 0.3 s). Measured again on 2026-12-02,
+four runs with it on: all 10 unrelated prompts stayed quiet every time (7
+without), and the right note came back for 36 to 40 of 46 (38 without), so
+count on the quiet, not on the extra notes; about one call in five ran out
+of time and fell back to the plain way. `contrib/prompt-eval/prompt_eval.py`
+runs this test against your own prompt set. It needs `ANTHROPIC_API_KEY`
   and sends each message to that API, so an instance whose conversations must
   stay on this machine leaves it off. `RECALL_REWRITE_TIMEOUT` (default 1.5
   seconds) is how long it may take before the plain way is used instead.
+  One caller can stay out while the others use it: a request with
+  `"rewrite": false` is searched the plain way, and so is every request on
+  the second socket `recall serve` opens next to the first
+  (`recall-plain.sock`, or `RECALL_SOCKET_PLAIN`). A Hermes profile whose
+  chats are private sets that path as `socket` in its `recall.json`.
 - `contrib/hermes-memory/recall/` is the Hermes plugin. It needs only the
   socket: no keys, no Python packages. It adds no tools (the MCP server
   provides them). If recall is down or slow, the turn goes on without it. It
@@ -590,6 +603,18 @@ on every pull request and on main.
 `VOYAGE_MODEL` and `VOYAGE_DIMENSIONS`. Vectors from different models are
 not comparable, and the index is built for a fixed dimension count. If you
 change them, drop the collection, recreate the index, and re-add everything.
+
+One exception: Voyage's 4 series (`voyage-4-lite`, `voyage-4`, `voyage-4-large`)
+shares one space. `VOYAGE_DOCUMENT_MODEL` sets the model stored chunks are
+embedded with, apart from the one questions use, and `recall reembed` moves
+what is already stored to it, in place (`--dry-run` counts first). The same
+command moves it back. Measure before keeping it: on this knowledge base
+(9,000 chunks, 2026-12-02) `voyage-4-large` for the chunks gave no gain in
+`recall eval` (114 answers first against 114 to 115, 121 in the top 5 against
+122), because the reranker decides the order and both models put the answer
+among its candidates. `voyage-context-4` (chunks embedded with their document
+around them) was tried on a local copy the same day and was not better either:
+the answer was among the first 40 candidates for 117 questions against 119.
 
 ## Vault
 

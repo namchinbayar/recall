@@ -157,7 +157,7 @@ def store(settings: Settings, events: list[dict], policy: noise.Policy | None = 
     vectors = embed.embed_documents(settings, [d["text"] for d in docs])
     for d, v in zip(docs, vectors):
         d["embedding"] = v
-        d["model"] = settings.voyage_model
+        d["model"] = settings.doc_model
     ops = [ReplaceOne({"source": d["source"], "chunk_index": 0}, d, upsert=True) for d in docs]
     db.chunks(settings).bulk_write(ops, ordered=False)
     return len(docs)

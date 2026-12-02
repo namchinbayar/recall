@@ -75,11 +75,13 @@ Notes with nothing open are left out. It only reads.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import re
 import socketserver
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -124,14 +126,21 @@ def hit_id(h: search.Hit) -> str:
     return f"{h.source}#{h.chunk_index}"
 
 
-def _searches(settings: Settings, query: str, previous: str, folder: str, whole: str) -> list[str]:
+def plain_socket_path(main: Path) -> Path:
+    """The second socket: what is asked on it is never handed to the rewrite model (rewrite.py)."""
+    if path := os.environ.get("RECALL_SOCKET_PLAIN"):
+        return Path(path)
+    return main.with_name(f"{main.stem}-plain{main.suffix}")
+
+
+def _searches(settings: Settings, query: str, previous: str, folder: str, whole: str, model: bool = True) -> list[str]:
     def profile_text() -> str:
         try:
             return str(profile(settings).get("text") or "")
         except Exception:               # no profile is no reason to recall nothing
             return ""
 
-    return rewrite.queries(query, previous, folder, whole, profile_text)
+    return rewrite.queries(query, previous, folder, whole, profile_text, model=model)
 
 
 def _find_each(run: Callable[[str], list[search.Hit]], queries: list[str]) -> list[tuple[search.Hit, str]]:
@@ -178,7 +187,9 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
     seen = {str(i) for i in (req.get("seen") or [])[:MAX_SEEN]}
     listed = req.get("exclude_sources")
     away = tuple(p for p in (listed if isinstance(listed, list) else [])[:MAX_AWAY] if isinstance(p, str) and p)
-    asked = [q[:MAX_QUERY] for q in (searches or _searches)(settings, query, previous, folder, whole)]
+    if searches is None:                        # "rewrite": false keeps this message away from the model
+        searches = _searches if req.get("rewrite") is not False else functools.partial(_searches, model=False)
+    asked = [q[:MAX_QUERY] for q in searches(settings, query, previous, folder, whole)]
     if not asked:                               # the message names nothing recall could hold
         return empty
 
@@ -425,15 +436,18 @@ def store(settings: Settings, req: dict, save: Callable[[Settings, list[dict]], 
 
 def answer(
     settings: Settings, line: bytes | str, find: Callable[..., list[search.Hit]] | None = None,
-    save: Callable[[Settings, list[dict]], int] | None = None,
+    save: Callable[[Settings, list[dict]], int] | None = None, plain: bool = False,
 ) -> dict:
-    """One request line to one response. Never raises: a bad request is an answer too."""
+    """One request line to one response. Never raises: a bad request is an answer too.
+    `plain` is a request that came in on the plain socket."""
     try:
         req = json.loads(line)
         if not isinstance(req, dict):
             raise ValueError("expected a JSON object")
     except ValueError as exc:
         return {"ok": False, "error": f"bad request: {exc}"}
+    if plain:
+        req["rewrite"] = False
     try:
         if req.get("op") == "ping":
             return {"ok": True}
@@ -456,27 +470,35 @@ def answer(
 
 def run(settings: Settings, path: Path | None, echo: Callable[[str], None]) -> None:
     path = path or socket_path()
+    plain_path = plain_socket_path(path)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
             for line in self.rfile:
                 if line.strip():
-                    self.wfile.write(json.dumps(answer(settings, line)).encode() + b"\n")
+                    self.wfile.write(json.dumps(answer(settings, line, plain=self.server.plain)).encode() + b"\n")
                     self.wfile.flush()
 
     class Server(socketserver.ThreadingUnixStreamServer):
         daemon_threads = True
+        plain = False
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.unlink(missing_ok=True)            # left behind by a crash; a second live server would fail on bind anyway
-    old = os.umask(0o177)                   # the socket is born private: only this user may connect
-    try:
-        server = Server(str(path), Handler)
-    finally:
-        os.umask(old)
-    echo(f"listening on {path}")
+    def listen(where: Path) -> Server:
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.unlink(missing_ok=True)       # left behind by a crash; a second live server would fail on bind anyway
+        old = os.umask(0o177)               # the socket is born private: only this user may connect
+        try:
+            return Server(str(where), Handler)
+        finally:
+            os.umask(old)
+
+    server, quiet = listen(path), listen(plain_path)
+    quiet.plain = True
+    threading.Thread(target=quiet.serve_forever, daemon=True).start()
+    echo(f"listening on {path} (and {plain_path}, where no message goes to a model)")
     try:
         server.serve_forever()
     finally:
-        server.server_close()
-        path.unlink(missing_ok=True)
+        for s, where in ((quiet, plain_path), (server, path)):
+            s.server_close()
+            where.unlink(missing_ok=True)

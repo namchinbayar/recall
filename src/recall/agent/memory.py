@@ -35,7 +35,7 @@ def remember(
         "text": fact,
         "embedding": vector,
         "tags": sorted({MEMORY_TAG, *(tags or [])}),
-        "model": settings.voyage_model,
+        "model": settings.doc_model,
         "created_at": created_at or datetime.now(timezone.utc),
         **(extra or {}),
     })

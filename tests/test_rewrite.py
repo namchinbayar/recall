@@ -60,6 +60,12 @@ def test_a_model_adds_searches_next_to_the_message_as_typed():
         "recall project: could the layout be simpler?")
 
 
+def test_a_caller_can_keep_its_messages_from_the_model():
+    asked = []
+    found = rewrite.queries("the speaker chimes when it reconnects", ask=lambda *a: asked.append(a) or "{}", model=False)
+    assert found == ["the speaker chimes when it reconnects"] and asked == []
+
+
 def test_a_model_that_finds_nothing_to_search_for_means_no_search():
     assert rewrite.queries("rename that variable and rerun the tests", ask=answer()) == []
 

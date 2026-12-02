@@ -113,8 +113,10 @@ def eval_cmd(
     cases = evals.load(file)
     settings = config.load()
     rerank = not no_rerank and bool(settings.rerank_model)
-    how = {"limit": limit, "rerank": settings.rerank_model if rerank else None, "pool": pool, "model": settings.voyage_model}
-    typer.secho(f"{len(cases)} questions, top {limit}, embeddings {settings.voyage_model}, "
+    how = {"limit": limit, "rerank": settings.rerank_model if rerank else None, "pool": pool, "model": settings.voyage_model,
+           "stored": settings.doc_model}
+    models = settings.voyage_model + (f" (stored: {settings.doc_model})" if settings.doc_model != settings.voyage_model else "")
+    typer.secho(f"{len(cases)} questions, top {limit}, embeddings {models}, "
                 f"rerank {how['rerank'] or 'off'}" + (f", pool {pool}" if pool else ""), fg="bright_black")
 
     ignore = evals.load_ignore(file)
@@ -137,6 +139,23 @@ def eval_cmd(
         typer.secho(f"saved as the baseline ({evals.BASELINE})", fg="bright_black")
     elif baseline is None:
         typer.secho("no baseline yet: run it again with --save to keep this one", fg="bright_black")
+
+
+@app.command()
+def reembed(
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only count what would be embedded again.")] = False,
+) -> None:
+    """Embed again what was stored with another model than VOYAGE_DOCUMENT_MODEL (or VOYAGE_MODEL)."""
+    from . import embed
+
+    settings = config.load()
+    count, chars = embed.reembed(settings, dry_run=True)
+    typer.echo(f"{count} chunks ({chars:,} characters) were stored with another model than {settings.doc_model}")
+    if dry_run or not count:
+        return
+    with typer.progressbar(length=count, label="embedding") as bar:
+        done, _ = embed.reembed(settings, progress=bar.update)
+    typer.echo(f"{done} chunks now use {settings.doc_model}; vault entries keep the model they were stored with")
 
 
 @app.command(name="list")

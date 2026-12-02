@@ -116,7 +116,7 @@ def store(
         "text": title + (f" — {note}" if note else ""),  # plaintext shown in listings; never the content
         "embedding": vector,
         "tags": sorted({TAG, *(tags or [])}),
-        "model": settings.voyage_model,
+        "model": settings.doc_model,
         "created_at": datetime.now(timezone.utc),
         "vault": {
             "filename": filename,

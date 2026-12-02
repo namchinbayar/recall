@@ -30,7 +30,7 @@ def box(monkeypatch, tmp_path):
     monkeypatch.setattr(vault.db, "chunks", lambda s: coll)
     monkeypatch.setattr(vault.embed, "embed_documents", lambda s, texts: [[0.0] for _ in texts])
     monkeypatch.setattr(vault, "find", lambda s, q, limit=3: [d for d in coll.docs if q.lower() in d["title"].lower()][:limit])
-    monkeypatch.setattr(mcp_server, "_settings", lambda: type("S", (), {"voyage_model": "voyage-4"})())
+    monkeypatch.setattr(mcp_server, "_settings", lambda: type("S", (), {"voyage_model": "voyage-4", "doc_model": "voyage-4"})())
     monkeypatch.setattr(vault, "KEY_PATH", tmp_path / "no-such.key")
     monkeypatch.setenv("RECALL_VAULT_SECRET", KEY)
     return coll
