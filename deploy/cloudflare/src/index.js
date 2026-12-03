@@ -7,6 +7,7 @@
 // with the app's session cookie. recall checks that token like any other. A timer keeps the
 // container running so the first request after a quiet spell does not wait for a start.
 import { DurableObject } from "cloudflare:workers";
+import { MAIL_PATH, ORIGINAL_PATH, bytesOf, collectMail, isOriginalKey, originalHeaders, receiveMail } from "./mail.js";
 import { REPORTS_PATH, receive } from "./reports.js";
 import { COOKIE, Sessions, Unavailable } from "./session.js";
 
@@ -27,6 +28,7 @@ const SETTINGS = [
 	"MONGODB_URI", "MONGODB_USERNAME", "MONGODB_PASSWORD",
 	"VOYAGE_API_KEY", "VOYAGE_MODEL", "VOYAGE_BASE_URL", "RECALL_DB",
 	"RECALL_VAULT_SECRET", "RECALL_AGENT_KEYS", "RECALL_OWNER",
+	"RECALL_MAIL_FROM", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_BROWSER_TOKEN",
 ];
 
 export class RecallServer extends DurableObject {
@@ -57,6 +59,7 @@ export class RecallServer extends DurableObject {
 			if (answer) return answer;
 			// The app's requests carry a cookie. A request with its own token is forwarded as it is.
 			const path = new URL(request.url).pathname;
+			if (path === ORIGINAL_PATH) return this.original(request);
 			if (path.startsWith("/api/") && !request.headers.has("authorization")) return this.api(request);
 		}
 		await this.ready();
@@ -94,6 +97,63 @@ export class RecallServer extends DurableObject {
 		return out;
 	}
 
+	// A file that came by mail, for the owner: the app's session or a sign-in token of its own.
+	// recall is asked whose token it is; the file itself is in R2, which only this Worker reads.
+	async original(request) {
+		if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "only GET" }, 405);
+		let token = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+		let cookie;
+		try {
+			if (!token) {
+				const session = await this.sessions.access(request);
+				if (!session) return json({ error: "sign in first" }, 401);
+				({ token, cookie } = session);
+			}
+			if (!(await this.userOf(token))) return json({ error: "sign in first" }, 401);
+		} catch (error) {
+			if (!(error instanceof Unavailable)) throw error;
+			return json({ error: "the sign-in service is not answering; try again in a moment" }, 503, { "retry-after": "10" });
+		}
+		const key = new URL(request.url).searchParams.get("key");
+		const file = this.env.ORIGINALS && isOriginalKey(key) ? await this.env.ORIGINALS.get(key) : null;
+		if (!file) return json({ error: "that file is not kept here" }, 404);
+		const headers = originalHeaders(
+			file.httpMetadata?.contentType ?? "application/octet-stream",
+			file.customMetadata?.filename ?? key.split("/").pop(), file.size);
+		if (cookie) headers.append("set-cookie", cookie);
+		return new Response(request.method === "HEAD" ? null : file.body, { headers });
+	}
+
+	// A mail for recall's address, whole. recall says what it kept and hands back the files
+	// that came with it, which go to R2 under the keys recall chose. `receiver` names who
+	// received the mail and vouches that it is authentic ("agentmail"); without it recall
+	// reads the receiving server's own verdict from the message.
+	async mail(raw, receiver) {
+		await this.ready();
+		const headers = { authorization: `Bearer ${await this.ctx.storage.get("internal")}`, "content-type": "message/rfc822" };
+		if (receiver) headers["x-mail-verified"] = receiver;
+		if (this.env.ORIGINALS) headers["x-mail-keeps-files"] = "1"; // without a bucket recall promises no original
+		const answer = await this.ctx.container.getTcpPort(PORT).fetch(`http://container${MAIL_PATH}`, { method: "POST", headers, body: raw });
+		const data = await answer.json().catch(() => null);
+		if (!answer.ok || !data?.ok) {
+			return {
+				ok: false, again: answer.status !== 422, // recall's own refusal is final; anything else may pass
+				error: data?.error ?? "recall could not save this mail right now; send it again in a few minutes",
+			};
+		}
+		let kept = 0;
+		for (const file of this.env.ORIGINALS ? data.originals ?? [] : []) {
+			if (!isOriginalKey(file.key)) continue;
+			await this.env.ORIGINALS.put(file.key, bytesOf(file.data), {
+				httpMetadata: { contentType: file.content_type },
+				customMetadata: { filename: file.filename },
+			});
+			kept++;
+		}
+		console.log(`mail: saved ${data.saved?.length ?? 0}, kept ${kept} file(s), skipped ${data.skipped?.length ?? 0}`);
+		return { ok: true };
+	}
+
 	// Forward a request to the container: unchanged, or (for the app) with a session's token
 	// in place of the browser's cookie.
 	send(request, token, body) {
@@ -129,6 +189,18 @@ export class RecallServer extends DurableObject {
 		} catch (error) {
 			console.error("keep-alive: the container did not start", error);
 		}
+		if (this.env.AGENTMAIL_API_KEY && this.env.RECALL_MAIL_INBOX) {
+			// The same timer brings in what was mailed to recall's inbox since the last round.
+			try {
+				const done = await collectMail({
+					inbox: String(this.env.RECALL_MAIL_INBOX), key: String(this.env.AGENTMAIL_API_KEY),
+					save: (raw) => this.mail(raw, "agentmail"),
+				});
+				if (done.saved + done.refused + done.waiting) console.log(`mail: ${JSON.stringify(done)}`);
+			} catch (error) {
+				console.error("mail: the inbox could not be read", error);
+			}
+		}
 		if (this.sessions && Date.now() - this.swept > SWEEP_MS) {
 			this.swept = Date.now();
 			await this.sessions.sweep().catch((error) => console.error("could not clear ended sessions", error));
@@ -157,7 +229,11 @@ export class RecallServer extends DurableObject {
 			}
 		}
 		if (!container.running) {
-			const env = { RECALL_ONLINE_HOSTS: "container" };
+			// A key only this object and its container know, made anew with each container: it is
+			// how recall tells a mail handed over by this Worker from anything else.
+			const internal = crypto.randomUUID() + crypto.randomUUID();
+			await this.ctx.storage.put("internal", internal);
+			const env = { RECALL_ONLINE_HOSTS: "container", RECALL_INTERNAL_KEY: internal };
 			for (const name of SETTINGS) {
 				if (this.env[name]) env[name] = String(this.env[name]);
 			}
@@ -189,7 +265,13 @@ export class RecallServer extends DurableObject {
 export default {
 	fetch(request, env) {
 		// What a browser blocked under the app's headers: logged here, without waking the container.
-		if (new URL(request.url).pathname === REPORTS_PATH) return receive(request);
+		const path = new URL(request.url).pathname;
+		if (path === REPORTS_PATH) return receive(request);
+		if (path.startsWith("/internal/")) return json({ error: "not found" }, 404); // the container's own, never the public's
 		return env.RECALL.getByName("main").fetch(request);
+	},
+	// Mail to recall's address (wrangler.jsonc, "addresses").
+	email(message, env) {
+		return receiveMail(message, (raw) => env.RECALL.getByName("main").mail(raw));
 	},
 };

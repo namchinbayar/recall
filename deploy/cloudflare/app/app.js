@@ -88,6 +88,7 @@ function announce(message, urgent) {
 function stackToasts() {
 	let lift = 0;
 	for (const box of [...toasts.children].reverse()) {
+		if ("closing" in box.dataset) continue; // fading out: the others take its place
 		box.style.setProperty("--lift", `${lift}px`);
 		lift += box.offsetHeight + 8;
 	}
@@ -118,7 +119,17 @@ function toast(message, { error = false } = {}) {
 		// Dismissed with the focus on it: on to the next message, or back to where the focus was.
 		if (hadFocus) (next?.querySelector("button") ?? (from?.isConnected ? from : main)).focus({ preventScroll: true });
 	};
-	const leave = () => {
+	// Fade out (app.css), then close. The Dismiss button closes at once: the browser hides a popover
+	// for its own button without asking.
+	const leave = async () => {
+		if (!box.isConnected || "closing" in box.dataset) return;
+		box.dataset.closing = "";
+		stackToasts();
+		await Promise.race([
+			Promise.allSettled(box.getAnimations().map((fade) => fade.finished)),
+			new Promise((resolve) => setTimeout(resolve, 500)), // a hidden tab never finishes a fade
+		]);
+		if (!box.isConnected) return;
 		hadFocus = box.contains(document.activeElement);
 		if (POPOVER && box.matches(":popover-open")) box.hidePopover(); // its toggle event calls gone()
 		else gone();
@@ -131,7 +142,6 @@ function toast(message, { error = false } = {}) {
 	toasts.append(box);
 	if (POPOVER) box.showPopover();
 	stackToasts();
-	requestAnimationFrame(() => box.classList.add("in"));
 	announce(message, error);
 	if (!error) {
 		// Not while it is being read or reached for: wait until the pointer and the focus have left it.
@@ -230,9 +240,10 @@ function signIn() {
 	document.body.classList.add("signed-out");
 	document.title = "Sign in · recall";
 	const next = location.pathname + location.search;
+	showKeep(false);
 	main.replaceChildren(
-		el("section", { class: "signin" },
-			el("h1", {}, "Sign in to open recall"),
+		win({ name: "sign in", tone: "gold", heading: "h1", cls: "signin" },
+			el("p", { class: "said" }, "Sign in to open recall"),
 			el("p", { class: "muted" }, "Your knowledge base is private. Sign in to search it and save to it."),
 			el("a", { class: "button primary", href: `/auth/login?next=${encodeURIComponent(next)}` }, "Sign in"),
 		),
@@ -324,6 +335,23 @@ function problem(error) {
 
 const empty = (text) => el("div", { class: "notice" }, el("p", {}, text));
 
+/** A titled window: the kind's colour, its name, and at the right of the title bar what there is
+ *  to count (text or nodes). `href` makes the name a link to the window's own page. */
+function win({ name, tone = "blue", count: tally, href, heading = "h2", cls = "" }, ...body) {
+	return el("section", { class: `win tone-${tone} ${cls}`.trim() },
+		el("div", { class: "tb" },
+			el(heading, { class: "tb-name" }, href ? el("a", { href }, name) : name),
+			el("span", { class: "tb-fill", "aria-hidden": "true" }),
+			tally == null || tally === "" ? null : el("span", { class: "tb-count" }, tally)),
+		el("div", { class: "win-body" }, ...body));
+}
+
+/** A page of the app is one window, and its name is the page's heading. */
+const page = (name, tone, tally, ...body) => win({ name, tone, count: tally, heading: "h1", cls: "page" }, ...body);
+
+const TONES = { memory: "gold", learned: "gold", chat: "gold", session: "violet", digest: "violet" };
+const toneOf = (kind) => TONES[kindOf(kind)] ?? "blue";
+
 function memoryRow(memory, after) {
 	const retired = memory.retired;
 	const tags = (memory.tags ?? []).filter((tag) => tag !== "learned");
@@ -342,54 +370,49 @@ function memoryRow(memory, after) {
 	);
 }
 
-// ----- home ------------------------------------------------------------------
+// ----- keep: the window that drops from the bar ---------------------------------
+// Saving a fact or a note is one press away on every page. The window is a popover: it sits above
+// the page without closing it off, so a message about what happened can still be seen and dismissed.
 
 const PLACEHOLDERS = {
 	memory: "A fact to remember",
 	note: "Text to find later",
 };
+const keepBox = document.getElementById("keep");
+const keepForm = document.getElementById("keep-form");
+const keepText = document.getElementById("save-text");
 
-function saveTile(saved) {
-	const text = el("textarea", {
-		id: "save-text", name: "text", rows: "1", placeholder: PLACEHOLDERS.memory, autocomplete: "off",
-	});
-	const draft = sessionStorage.getItem(DRAFT);
-	if (draft) {
-		text.value = draft;
-		sessionStorage.removeItem(DRAFT);
-	}
-	const submit = el("button", { class: "submit", type: "submit" }, "Save");
-	const choice = (value, name, checked) =>
-		el("label", {}, el("input", { type: "radio", name: "as", value, checked }), name);
+function showKeep(on) {
+	if (POPOVER) {
+		if (keepBox.matches(":popover-open") !== on) keepBox.togglePopover(on);
+	} else keepBox.classList.toggle("shown", on);
+	if (on) keepText.focus();
+}
 
-	const form = el("form", { class: "tile wide save" },
-		el("h2", {}, el("label", { for: "save-text" }, "Keep a note or a fact")),
-		el("div", { class: "save-row" }, text, submit),
-		el("fieldset", { class: "segmented" }, el("legend", { class: "sr" }, "Save as"),
-			choice("memory", "Memory", true), choice("note", "Note")),
-	);
-	const chosen = () => new FormData(form).get("as");
-
-	form.addEventListener("change", () => { text.placeholder = PLACEHOLDERS[chosen()]; });
-	text.addEventListener("keydown", (event) => {
-		if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+{
+	const submit = keepForm.querySelector("[type=submit]");
+	const chosen = () => new FormData(keepForm).get("as");
+	keepForm.addEventListener("change", () => { keepText.placeholder = PLACEHOLDERS[chosen()]; });
+	keepText.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
 			event.preventDefault();
-			form.requestSubmit();
+			keepForm.requestSubmit();
 		}
 	});
-	form.addEventListener("submit", async (event) => {
+	keepForm.addEventListener("submit", async (event) => {
 		event.preventDefault();
-		const value = text.value.trim();
+		const value = keepText.value.trim();
 		const as = chosen();
-		if (!value) return text.focus();
+		if (!value) return keepText.focus();
 		if (as === "memory" && value.length > 2000) return toast("A memory holds up to 2,000 characters. Save this as a note.", { error: true });
 		if (!busy(submit, true)) return;
 		try {
 			if (as === "memory") await api("/memories", { method: "POST", body: { fact: value } });
 			else await api("/notes", { method: "POST", body: { text: value } });
-			text.value = "";
+			keepText.value = "";
+			showKeep(false);
 			toast(as === "memory" ? "Saved as a memory" : "Saved as a note");
-			saved();
+			if (["/", "/memories", "/sources"].includes(location.pathname)) show(); // the page counts or lists what was just kept
 		} catch (error) {
 			if (error instanceof SignedOut) sessionStorage.setItem(DRAFT, value);
 			else toast(error.message, { error: true });
@@ -397,13 +420,29 @@ function saveTile(saved) {
 			busy(submit, false);
 		}
 	});
-	return form;
+	if (!POPOVER) { // no popover: the two buttons open and shut it themselves
+		document.getElementById("keep-open").addEventListener("click", () => showKeep(!keepBox.classList.contains("shown")));
+		keepBox.querySelector(".tb-close").addEventListener("click", () => showKeep(false));
+	}
 }
 
-/** The search field at the top of Home: it opens the Search page with the words typed. */
+/** What was being kept when the sign-in ran out comes back, in the window it was typed in. */
+function offerDraft() {
+	const draft = sessionStorage.getItem(DRAFT);
+	if (!draft || document.body.classList.contains("signed-out")) return;
+	sessionStorage.removeItem(DRAFT);
+	keepText.value = draft;
+	showKeep(true);
+}
+
+// ----- home: the desk ----------------------------------------------------------
+// One window has the floor: ask. Beside it, what is open and what came in today. Along the foot
+// of the desk runs the tide.
+
+/** The search field: it opens the Search page with the words typed. */
 function searchBox() {
 	const input = el("input", {
-		type: "search", id: "home-q", name: "q", maxlength: "1000", placeholder: "Search everything you saved",
+		type: "search", id: "home-q", name: "q", maxlength: "1000", placeholder: "Ask or search everything you saved",
 		autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "search",
 	});
 	return el("form", {
@@ -419,76 +458,140 @@ function searchBox() {
 	el("button", { type: "submit", "aria-label": "Find" }, arrow()));
 }
 
+const TIDE = " .·:-=+*#";
+
+/** Rows of characters whose height follows two slow waves. Decoration: hidden from screen readers,
+ *  still under reduced motion, and not drawn while the browser is not rendering it. */
+function tide(rows = 7) {
+	const pre = el("pre", {});
+	const box = el("div", { class: "tide", "aria-hidden": "true" }, pre);
+	let t = Math.random() * 20;
+	let rendered = true;
+	let timer;
+	const draw = () => {
+		const cols = Math.ceil(box.clientWidth / 6.2) + 1;
+		if (cols < 3) return;
+		let out = "";
+		for (let r = 0; r < rows; r++) {
+			for (let c = 0; c < cols; c++) {
+				const height = 0.5 + 0.28 * Math.sin(c / 9 + t) + 0.18 * Math.sin(c / 3.7 - t * 1.6);
+				const depth = (r + 1) / rows - (1 - height);
+				out += depth <= 0 ? " " : TIDE[Math.min(TIDE.length - 1, 1 + Math.floor(depth * (TIDE.length - 1) * 1.2))];
+			}
+			out += "\n";
+		}
+		pre.textContent = out;
+	};
+	box.addEventListener("contentvisibilityautostatechange", (event) => { rendered = !event.skipped; });
+	if (!("contentVisibility" in document.documentElement.style) && "IntersectionObserver" in window) {
+		new IntersectionObserver(([entry]) => { rendered = entry.isIntersecting; }, { rootMargin: "200px" }).observe(box);
+	}
+	if ("ResizeObserver" in window) new ResizeObserver(draw).observe(box);
+	else requestAnimationFrame(draw);
+	if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+		timer = setInterval(() => {
+			if (!box.isConnected) return clearInterval(timer); // the desk was left
+			if (rendered && !document.hidden) {
+				t += 0.06;
+				draw();
+			}
+		}, 140);
+	}
+	return box;
+}
+
 async function home({ paint, live }) {
 	document.title = "recall";
 	const find = searchBox();
-	const foot = el("div", { class: "foot" },
+	const sea = tide();
+	const foot = el("div", { class: "foot desk-foot" },
 		el("button", { class: "button quiet", type: "button", onclick: signOut }, "Sign out"));
+	const ask = (...body) => win({ name: "ask", tone: "gold", cls: "ask" }, find, ...body);
+	/** Paint, and leave the cursor in the search field when it was there. */
+	const lay = (...nodes) => {
+		const typing = find.contains(document.activeElement);
+		paint(el("h1", { class: "sr" }, "Home"), ...nodes);
+		if (typing && live()) find.querySelector("input").focus({ preventScroll: true });
+	};
 	const load = async () => {
 		try {
-			const [status, sources, learned, events] = await Promise.all([
-				api("/status"), api("/sources?limit=1"), api("/memories?learned=1&limit=2"), api("/events/counts?since=24h"),
+			const [status, sources, learned, counts, events, open] = await Promise.all([
+				api("/status"), api("/sources?limit=1"), api("/memories?learned=1&limit=2"),
+				api("/events/counts?since=24h"), api("/events?since=24h&limit=40"), api("/open?days=14"),
 			]);
-			paint(find, el("div", { class: "bento" }, save, ...homeTiles(status, sources, learned.memories ?? [], events, load)), foot);
+			lay(el("div", { class: "desk" },
+				askWindow(find, status, sources, learned.memories ?? [], load),
+				openWindow(open), dayWindow(counts, events.events ?? [])), sea, foot);
 		} catch (error) {
-			if (!(error instanceof SignedOut) && live()) paint(find, el("div", { class: "bento" }, save), problem(error), foot);
+			if (!(error instanceof SignedOut) && live()) lay(el("div", { class: "desk" }, ask()), problem(error), foot);
 		}
 	};
-	const save = saveTile(load);
-	paint(find, el("div", { class: "bento" }, save, wait(), wait(), el("div", { class: "wait tile wide" })));
+	lay(el("div", { class: "desk" }, ask(wait()), wait(), wait()), sea);
 	await load();
 }
 
-function homeTiles(status, sources, learned, events, reload) {
-	const kinds = Object.entries(sources.kinds ?? {}).slice(0, 2).map(([kind, total]) => kindCount(kind, total));
+function askWindow(find, status, sources, learned, reload) {
 	const waiting = status.unread_turns ?? 0;
 	const profileLine = [
 		status.profile_written ? `Profile updated ${day(status.profile_written)}` : "No profile yet",
 		waiting ? `${plural(waiting, "exchange")} waiting` : "nothing waiting",
-	].join(" · ");
-	// Chats and digests are what is worth a look; alerts come in by the hundred, so they are shown dimmer.
-	const stat = (kind, one, many, dim) => {
-		const total = events.kinds?.[kind] ?? 0;
-		return el("div", { class: `stat${dim ? " dim" : ""}` },
-			el("p", { class: "n" }, count(total)),
-			el("p", { class: "small muted" }, el("span", { class: `dot kind-${kind}`, "aria-hidden": "true" }), total === 1 ? one : many));
-	};
+	].join(", ");
 	const short = (text) => (text.length > 60 ? `${text.slice(0, 60)}…` : text);
+	return win({
+		name: "ask", tone: "gold", cls: "ask",
+		count: [
+			el("a", { href: "/memories" }, plural(status.memories ?? 0, "memory", "memories")), ", ",
+			el("a", { href: "/sources" }, plural(sources.total ?? 0, "source")),
+		],
+	},
+	find,
+	el("a", { class: "meta", href: "/memories?show=learned" },
+		status.learned ? `Learned lately, ${count(learned.length)} of ${count(status.learned)}` : "Learned lately"),
+	learned.length
+		? el("ul", { class: "facts" }, learned.map((memory) => el("li", { class: "fact" },
+			el("div", {},
+				el("p", { class: "said big" }, memory.text),
+				el("p", { class: "meta" }, [day(memory.at), "from a chat"].filter(Boolean).join(", "))),
+			el("button", {
+				class: "forget", type: "button", "aria-label": `Forget: ${short(memory.text)}`,
+				onclick: () => forget(memory, reload),
+			}, icon("M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5", 18, 1.8)))))
+		: el("p", { class: "small muted" }, "Nothing learned from your chats yet."),
+	el("a", { class: "meta", href: "/profile" }, profileLine));
+}
 
-	return [
-		el("a", { class: "tile", href: "/memories" },
-			el("p", { class: "small muted" }, "Memories"),
-			el("p", { class: "big" }, count(status.memories)),
-			el("p", { class: "small muted" }, `${count(status.learned)} learned from chats`)),
+/** What is open, your own steps first: three of them, each with its Done. The rest is on the Open page. */
+function openWindow(open) {
+	const items = (open.notes ?? []).flatMap((note) => note.items ?? []);
+	const mine = items.filter((item) => item.kind === "step");
+	let left = mine.length ? mine.length : (open.total ?? items.length);
+	const number = el("span", {}, count(left));
+	const changed = (by) => {
+		left += by;
+		number.textContent = count(left);
+	};
+	return win({ name: mine.length || !items.length ? "open, yours" : "open", tone: "violet", href: "/open", count: number },
+		items.length
+			? el("ul", { class: "open-list", role: "list" }, (mine.length ? mine : items).slice(0, 3).map((item) => openRow(item, changed, false)))
+			: el("p", { class: "small muted" }, `Nothing is open from the last ${open.days ?? 14} days.`));
+}
 
-		el("a", { class: "tile", href: "/sources" },
-			el("p", { class: "small muted" }, "Sources"),
-			el("p", { class: "big" }, count(sources.total)),
-			el("p", { class: "small muted" }, kinds.join(" · ") || "Nothing saved yet")),
-
-		el("section", { class: "tile wide learned", "aria-labelledby": "learned-title" },
-			el("div", { class: "tile-head" },
-				el("h2", { id: "learned-title" }, "Learned lately"),
-				status.learned ? el("a", { href: "/memories?show=learned" }, `All ${count(status.learned)}`) : null),
-			el("a", { class: "status-line", href: "/profile" }, profileLine),
-			learned.length
-				? learned.map((memory) => el("div", { class: "fact" },
-					el("div", {},
-						el("p", {}, memory.text),
-						el("p", { class: "label" }, [day(memory.at), "from a chat"].filter(Boolean).join(" · "))),
-					el("button", {
-						class: "forget", type: "button", "aria-label": `Forget: ${short(memory.text)}`,
-						onclick: () => forget(memory, reload),
-					}, icon("M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5", 18, 1.8))))
-				: el("p", { class: "small muted fact" }, "Nothing learned from your chats yet.")),
-
-		el("a", { class: "tile wide day-tile", href: "/timeline" },
-			el("div", { class: "tile-head" },
-				el("p", { class: "small muted" }, "Last 24 hours"),
-				el("span", { class: "link" }, "Timeline")),
-			el("div", { class: "stats" },
-				stat("chat", "chat", "chats"), stat("digest", "digest", "digests"), stat("notification", "alert", "alerts", true))),
-	];
+/** The last day. Chats and digests are what is worth a look; alerts come in by the hundred, so
+ *  they only take what room is left. */
+function dayWindow(counts, events) {
+	const kinds = counts.kinds ?? {};
+	const said = [["chat", "chat"], ["digest", "digest"], ["notification", "alert"]]
+		.filter(([kind]) => kinds[kind]).map(([kind, one]) => plural(kinds[kind], one)).join(", ");
+	const alert = (event) => kindOf(event.kind) === "notification";
+	const rows = [...events.filter((event) => !alert(event)), ...events.filter(alert)].slice(0, 4)
+		.sort((a, b) => (dateOf(b.at) ?? 0) - (dateOf(a.at) ?? 0));
+	return win({ name: "last 24 hours", tone: "blue", href: "/timeline", count: said },
+		rows.length
+			? el("ul", { class: "lines" }, rows.map((event) => el("li", { class: "line" },
+				el("time", {}, clock(event.at)),
+				el("span", { class: `label kind-${kindOf(event.kind)}` }, kindName(event.kind)),
+				el("span", { class: "clamp-1" }, event.title || "Untitled"))))
+			: el("p", { class: "small muted" }, "Nothing came in during this time."));
 }
 
 // ----- search ----------------------------------------------------------------
@@ -499,7 +602,7 @@ async function search({ params, paint, live }) {
 	document.title = q ? `${q} · recall` : "Search · recall";
 
 	const input = el("input", {
-		type: "search", id: "q", name: "q", value: q, maxlength: "1000", placeholder: "Search everything you saved",
+		type: "search", id: "q", name: "q", value: q, maxlength: "1000", placeholder: "Ask or search everything you saved",
 		autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "search",
 	});
 	const box = el("input", { type: "checkbox", name: "events", checked: events });
@@ -512,22 +615,19 @@ async function search({ params, paint, live }) {
 	box.addEventListener("change", go);
 	const results = el("div", {});
 
-	paint(
-		el("div", { class: "page-head" },
-			el("h1", {}, "Search"),
-			el("form", { class: "search-form", role: "search", onsubmit: (event) => { event.preventDefault(); go(); } },
-				el("label", { class: "sr", for: "q" }, "Search recall"),
-				input,
-				el("button", { type: "submit", "aria-label": "Find" }, arrow())),
-			el("label", { class: "check" }, box, "Include alerts and chats")),
-		results,
-	);
+	paint(page("search", "blue", null,
+		el("form", { class: "search-form", role: "search", onsubmit: (event) => { event.preventDefault(); go(); } },
+			el("label", { class: "sr", for: "q" }, "Search recall"),
+			input,
+			el("button", { type: "submit", "aria-label": "Find" }, arrow())),
+		el("label", { class: "check" }, box, "Include alerts and chats"),
+		results));
 	if (!q) return input.focus();
 
 	results.replaceChildren(wait());
 	try {
-		const query = new URLSearchParams({ q, limit: "12", ...(events ? { events: "1" } : {}) });
-		const { hits = [] } = await api(`/search?${query}`);
+		// In the body, not the address: what is searched for stays out of the request logs.
+		const { hits = [] } = await api("/search", { method: "POST", body: { q, limit: 12, events } });
 		if (!live()) return;
 		results.replaceChildren(
 			el("p", { class: "label", role: "status" }, hits.length ? plural(hits.length, "result") : "Nothing found"),
@@ -567,12 +667,12 @@ const arrow = () => icon("M5 12h14M13 6l6 6-6 6");
 async function memories({ params, paint }) {
 	const showing = ["learned", "retired"].includes(params.get("show")) ? params.get("show") : "all";
 	document.title = "Memories · recall";
-	const head = (status) => el("div", { class: "page-head" },
-		el("h1", {}, "Memories"),
+	const frame = (status, ...body) => page("memories", "gold", null,
 		chips(showing, [
 			["all", "All", status?.memories], ["learned", "Learned from chats", status?.learned], ["retired", "Retired", status?.retired],
-		], (value) => (value === "all" ? "/memories" : `/memories?show=${value}`)));
-	paint(head(), wait(), wait());
+		], (value) => (value === "all" ? "/memories" : `/memories?show=${value}`)),
+		...body);
+	paint(frame(null, wait(), wait()));
 
 	const load = async () => {
 		const [status, data] = await Promise.all([
@@ -585,7 +685,7 @@ async function memories({ params, paint }) {
 			learned: "Nothing learned from your chats yet.",
 			retired: "Nothing retired. A memory is retired when a newer fact replaces it.",
 		}[showing];
-		paint(head(status), rows.length ? el("div", { class: "list" }, rows.map((memory) => memoryRow(memory, reload))) : empty(none));
+		paint(frame(status, rows.length ? el("div", { class: "list" }, rows.map((memory) => memoryRow(memory, reload))) : empty(none)));
 	};
 	const reload = () => load().catch((error) => { if (!(error instanceof SignedOut)) toast(error.message, { error: true }); });
 	await load();
@@ -603,8 +703,8 @@ async function timeline({ params, paint }) {
 		if (window !== "24h") next.set("since", window);
 		return `/timeline${next.size ? `?${next}` : ""}`;
 	};
-	const title = el("h1", {}, since === "7d" ? "Last 7 days" : "Last 24 hours");
-	paint(el("div", { class: "page-head" }, title), wait(), wait());
+	const name = since === "7d" ? "last 7 days" : "last 24 hours";
+	paint(page(name, "blue", null, wait(), wait()));
 
 	const LIMIT = 500;
 	const { events = [] } = await api(`/events?since=${since}&limit=${LIMIT}`);
@@ -629,25 +729,23 @@ async function timeline({ params, paint }) {
 			el("div", { class: "full" }, event.text)));
 	}
 
-	paint(
-		el("div", { class: "page-head" }, title,
-			chips(showing, [
-				["all", "All", events.length], ["chat", "Chats", totals.chat?.length ?? 0],
-				["digest", "Digests", totals.digest?.length ?? 0], ["notification", "Alerts", totals.notification?.length ?? 0],
-			], (value) => href(value))),
+	paint(page(name, "blue", null,
+		chips(showing, [
+			["all", "All", events.length], ["chat", "Chats", totals.chat?.length ?? 0],
+			["digest", "Digests", totals.digest?.length ?? 0], ["notification", "Alerts", totals.notification?.length ?? 0],
+		], (value) => href(value)),
 		shown.length ? el("div", { class: "list" }, list) : empty("Nothing came in during this time."),
 		el("div", { class: "foot" },
 			el("a", { class: "button quiet", href: href(showing, since === "7d" ? "24h" : "7d") },
 				since === "7d" ? "Show the last 24 hours" : "Show the last 7 days"),
-			events.length === LIMIT ? el("span", { class: "small muted" }, `Showing the newest ${count(LIMIT)}.`) : null),
-	);
+			events.length === LIMIT ? el("span", { class: "small muted" }, `Showing the newest ${count(LIMIT)}.`) : null)));
 }
 
 // ----- sources ---------------------------------------------------------------
 
 async function sources({ params, paint }) {
 	document.title = "Sources · recall";
-	paint(el("div", { class: "page-head" }, el("h1", {}, "Sources")), wait(), wait());
+	paint(page("sources", "blue", null, wait(), wait()));
 
 	const data = await api("/sources?limit=1000");
 	const rows = data.sources ?? [];
@@ -655,11 +753,9 @@ async function sources({ params, paint }) {
 	const showing = kinds.some(([kind]) => kind === params.get("show")) ? params.get("show") : "all";
 	const shown = showing === "all" ? rows : rows.filter((row) => row.kind === showing);
 
-	paint(
-		el("div", { class: "page-head" },
-			el("h1", {}, "Sources"),
-			chips(showing, [["all", "All", data.total], ...kinds.map(([kind, total]) => [kind, kindPlural(kind).replace(/^./, (c) => c.toUpperCase()), total])],
-				(value) => (value === "all" ? "/sources" : `/sources?show=${value}`))),
+	paint(page("sources", "blue", null,
+		chips(showing, [["all", "All", data.total], ...kinds.map(([kind, total]) => [kind, kindPlural(kind).replace(/^./, (c) => c.toUpperCase()), total])],
+			(value) => (value === "all" ? "/sources" : `/sources?show=${value}`)),
 		shown.length
 			? el("div", { class: "list" }, shown.map((row) =>
 				el("a", { class: "row", href: itemHref(row.id) },
@@ -668,38 +764,42 @@ async function sources({ params, paint }) {
 						row.chunks > 1 ? el("span", { class: "label" }, `${count(row.chunks)} parts`) : null),
 					el("div", { class: "row-title" }, row.title || row.id))))
 			: empty("Nothing saved yet."),
-		rows.length < (data.total ?? 0) ? el("p", { class: "small muted foot" }, `Showing the newest ${count(rows.length)} of ${count(data.total)}.`) : null,
-	);
+		rows.length < (data.total ?? 0) ? el("p", { class: "small muted foot" }, `Showing the newest ${count(rows.length)} of ${count(data.total)}.`) : null));
 }
 
 // ----- one item --------------------------------------------------------------
 
-async function item({ params, paint }) {
+async function item({ params, paint, live }) {
 	const id = params.get("id") ?? "";
 	document.title = "recall";
 	const back = el("button", { class: "button quiet", type: "button", onclick: () => (depth > 0 ? history.back() : navigate("/")) }, "← Back");
-	paint(el("div", { class: "item" }, el("div", {}, back), wait()));
+	paint(win({ name: "item", heading: "p", cls: "page" }, el("div", {}, back), wait()));
 
 	const data = await api(`/source?${new URLSearchParams({ id })}`);
+	if (!live()) return; // another page was opened meanwhile: its title stays
 	document.title = `${data.title || "Item"} · recall`;
 	const web = /^https?:\/\//i.test(data.id) && URL.canParse(data.id) ? data.id : null;
+	// A file that came by mail is kept as it arrived; the server hands it over to this sign-in only.
+	const kept = typeof data.original?.key === "string" ? `${API}/original?${new URLSearchParams({ key: data.original.key })}` : null;
 	const tags = (data.tags ?? []).filter((tag) => !["memory", "event"].includes(tag));
 	const texts = data.chunks ?? [];
-	paint(el("article", { class: "item" },
-		el("div", {}, back),
-		el("p", { class: `label kind-${kindOf(data.kind)}` }, [kindName(data.kind), day(data.at)].filter(Boolean).join(" · ")),
-		el("h1", {}, data.title || "Untitled"),
-		tags.length ? el("div", { class: "tags" }, tags.map((tag) => el("span", {}, tag))) : null,
-		web ? el("p", {}, el("a", { class: "button", href: web, target: "_blank", rel: "noopener noreferrer" }, "Open the original")) : null,
-		texts.map((text) => rich(text)),
-		texts.length >= 200 ? el("p", { class: "small muted" }, "Showing the first 200 parts.") : null,
-	));
+	paint(win({ name: kindName(data.kind), tone: toneOf(data.kind), heading: "p", cls: "page", count: day(data.at) },
+		el("article", { class: "item" },
+			el("div", {}, back),
+			el("h1", {}, data.title || "Untitled"),
+			tags.length ? el("div", { class: "tags" }, tags.map((tag) => el("span", {}, tag))) : null,
+			web ? el("p", {}, el("a", { class: "button", href: web, target: "_blank", rel: "noopener noreferrer" }, "Open the original")) : null,
+			kept ? el("p", {}, el("a", { class: "button", href: kept, target: "_blank", rel: "noopener noreferrer" }, "Open the original")) : null,
+			texts.map((text) => rich(text)),
+			texts.length >= 200 ? el("p", { class: "small muted" }, "Showing the first 200 parts.") : null)));
 }
 
 // ----- open items ------------------------------------------------------------
 // What sessions left open and nothing has closed. Done takes an item off the list on the
 // server; the row stays where it is with Undo until the page is left, and the Closed list
-// keeps every closure with Reopen, so nothing depends on a message that disappears.
+// keeps every closure with Reopen, so nothing depends on a message that disappears. Unverified
+// notes and ideas older than a week are left out until asked for: they are caveats and options,
+// not tasks, and there are many of them.
 
 const CLOSED_BY = { hand: "by hand", app: "in the app", assistant: "through an assistant" };
 // The kinds an item can have, in the order they are offered. "step" is what only you can do.
@@ -711,34 +811,36 @@ const openKindName = (kind) => OPEN_KINDS.find(([value]) => value === kind)?.[1]
 async function openItems({ params, paint }) {
 	const showing = params.get("show") === "closed" ? "closed" : "open";
 	const days = params.get("days") === "90" ? 90 : 14;
+	const old = params.get("old") === "1";
 	document.title = `${showing === "closed" ? "Closed" : "Open"} items · recall`;
-	const head = (total) => el("div", { class: "page-head" },
-		el("h1", {}, "Open items"),
-		chips(showing, [["open", "Open", total], ["closed", "Closed"]], (value) => (value === "open" ? "/open" : "/open?show=closed")));
-	paint(head(), wait(), wait());
+	const frame = (total, ...body) => page("open items", "violet", null,
+		chips(showing, [["open", "Open", total], ["closed", "Closed"]], (value) => (value === "open" ? "/open" : "/open?show=closed")),
+		...body);
+	paint(frame(undefined, wait(), wait()));
 
 	if (showing === "closed") {
 		const load = async () => {
 			const [open, data] = await Promise.all([api("/open"), api("/open/closed?limit=60")]);
 			const rows = data.closed ?? [];
-			paint(head(open.total), rows.length
+			paint(frame(open.total, rows.length
 				? el("div", { class: "list" }, rows.map((row) => closedRow(row, reload)))
-				: empty("Nothing has been closed yet. An item leaves the list when a later session settles it, or when you mark it done."));
+				: empty("Nothing has been closed yet. An item leaves the list when a later session settles it, or when you mark it done.")));
 		};
 		const reload = () => load().catch((error) => { if (!(error instanceof SignedOut)) toast(error.message, { error: true }); });
 		return load();
 	}
 
-	const data = await api(`/open?days=${days}`);
+	const data = await api(`/open?days=${days}${old ? "&old=1" : ""}`);
 	const tally = { ...(data.kinds ?? {}) };
 	let total = data.total ?? 0;
 	// Your own steps first: they are what the list is for. Everything else is one tap away.
 	const asked = params.get("kind");
 	const kind = asked === "all" || OPEN_KINDS.some(([value]) => value === asked) ? asked : (tally.step ? "step" : "all");
-	const link = (to, span = days) => {
+	const link = (to, span = days, older = old) => {
 		const query = new URLSearchParams();
 		if (to !== "step") query.set("kind", to);
 		if (span !== 14) query.set("days", String(span));
+		if (older) query.set("old", "1");
 		return query.size ? `/open?${query}` : "/open";
 	};
 	const kinds = () => chips(kind, [
@@ -762,12 +864,22 @@ async function openItems({ params, paint }) {
 	const other = days === 14
 		? el("a", { href: link(kind, 90) }, "Show the last 90 days")
 		: el("a", { href: link(kind, 14) }, "Show the last 14 days");
-	paint(head(total),
+	const hidden = data.hidden ?? 0;
+	const older = old
+		? el("p", { class: "small muted open-foot" }, "Showing unverified notes and ideas older than a week too. ",
+			el("a", { href: link(kind, days, false) }, "Hide them"))
+		: hidden
+			? el("p", { class: "small muted open-foot" },
+				`${count(hidden)} unverified ${hidden === 1 ? "note or idea" : "notes and ideas"} older than a week ${hidden === 1 ? "is" : "are"} hidden. `,
+				el("a", { href: link(kind, days, true) }, hidden === 1 ? "Show it" : "Show them"))
+			: null;
+	paint(frame(total,
 		total ? kinds() : null,
 		notes.length
 			? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all")))
 			: empty(total ? "Nothing of this kind is open." : `Nothing is open from the last ${data.days ?? days} days.`),
-		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other));
+		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other),
+		older));
 }
 
 function openNote(note, changed, labelled) {
@@ -836,21 +948,18 @@ function closedRow(row, after) {
 
 async function profile({ paint }) {
 	document.title = "Profile · recall";
-	paint(el("div", { class: "page-head" }, el("h1", {}, "What recall has learned")), wait());
+	paint(page("what recall has learned", "gold", null, wait()));
 
 	const [doc, status] = await Promise.all([api("/profile"), api("/status")]);
 	const waiting = status.unread_turns ?? 0;
-	paint(el("article", { class: "item" },
-		el("p", { class: "label" }, doc.written ? `Profile · written ${day(doc.written)}` : "Profile"),
-		el("h1", {}, "What recall has learned"),
+	paint(page("what recall has learned", "gold", doc.written ? `written ${day(doc.written)}` : null,
 		doc.text
 			? rich(doc.text)
 			: empty("No profile yet. recall writes one after it has read a few of your Hermes chats."),
 		el("p", { class: "small muted" },
 			waiting ? `${plural(waiting, "exchange")} waiting to be read.` : "Every chat has been read.",
 			status.last_read ? ` Last read ${day(status.last_read)} at ${clock(status.last_read)}.` : ""),
-		chips("", [["learned", "Learned facts", status.learned], ["retired", "Retired", status.retired]], (value) => `/memories?show=${value}`),
-	));
+		chips("", [["learned", "Learned facts", status.learned], ["retired", "Retired", status.retired]], (value) => `/memories?show=${value}`)));
 }
 
 // ----- moving between pages --------------------------------------------------
@@ -863,8 +972,37 @@ const TABS = { "/": "home", "/search": "search", "/memories": "memories", "/time
 let turn = 0; // which page load is current; an older one must not paint
 let depth = 0; // pages opened inside the app, so Back knows whether there is one to go back to
 
-async function show({ focus = false } = {}) {
+// On Back the browser puts the scroll where it was before the page's data has arrived, while the
+// page is still a short placeholder, and so loses the place. Each entry in the history keeps its
+// own place instead, and show() returns to it once the page is whole.
+history.scrollRestoration = "manual";
+let placing = false; // a place is waiting to be returned to: scrolling until then is not the reader's
+let noting;
+
+function notePlace() {
+	clearTimeout(noting);
+	try {
+		history.replaceState({ ...history.state, y: Math.round(scrollY) }, "");
+	} catch {
+		// Safari allows only so many of these in a short time. The next pause in scrolling notes it.
+	}
+}
+
+addEventListener("scroll", () => {
+	clearTimeout(noting);
+	noting = setTimeout(() => { if (!placing) notePlace(); }, 150);
+}, { passive: true });
+
+/** Change the page with a short cross-fade (app.css) where the browser has view transitions. */
+function change(update) {
+	if (!document.startViewTransition) return update();
+	// Skipped when the tab is hidden or another change overtakes it; the page is changed all the same.
+	document.startViewTransition(() => { update(); }).ready.catch(() => {});
+}
+
+async function show({ focus = false, y = 0 } = {}) {
 	const mine = ++turn;
+	placing = y > 0;
 	const url = new URL(location.href);
 	const view = VIEWS[url.pathname];
 	const live = () => mine === turn;
@@ -876,21 +1014,29 @@ async function show({ focus = false } = {}) {
 	}
 	if (focus) main.focus({ preventScroll: true });
 	if (!view) {
+		placing = false;
 		document.title = "Not found · recall";
-		return paint(el("div", { class: "notice" }, el("p", {}, el("strong", {}, "There is nothing at this address.")), el("a", { class: "button", href: "/" }, "Go to Home")));
+		return paint(page("not found", "blue", null, el("p", {}, el("strong", {}, "There is nothing at this address.")), el("a", { class: "button", href: "/" }, "Go to Home")));
 	}
 	try {
 		await view({ params: url.searchParams, paint, live });
 	} catch (error) {
 		if (!(error instanceof SignedOut)) paint(problem(error));
 	}
+	if (!live()) return;
+	if (y > 0) scrollTo(0, y);
+	placing = false;
+	offerDraft();
 }
 
 function navigate(href) {
+	notePlace();
 	history.pushState({}, "", href);
 	depth++;
-	scrollTo(0, 0);
-	show({ focus: true });
+	change(() => {
+		scrollTo(0, 0);
+		show({ focus: true });
+	});
 }
 
 document.addEventListener("click", (event) => {
@@ -904,13 +1050,19 @@ document.addEventListener("click", (event) => {
 	const to = new URL(link.href, location.href);
 	if (to.origin !== location.origin || !(to.pathname in VIEWS)) return; // sign-in and outside links load normally
 	event.preventDefault();
-	if (to.href === location.href) show();
-	else navigate(to.pathname + to.search);
+	if (to.href === location.href) return show();
+	// A window on the desk grows into the page it opens (app.css, page-win): it carries the page's
+	// name for the length of the change. The desk is replaced by then, so nothing is left to clear.
+	link.closest(".desk .win")?.classList.add("going");
+	navigate(to.pathname + to.search);
 });
 
-addEventListener("popstate", () => {
+// Back and Forward change the page at once: a phone animates its own swipe back, and a fade on
+// top of that would play twice.
+addEventListener("popstate", (event) => {
+	clearTimeout(noting);
 	depth = Math.max(0, depth - 1);
-	show();
+	show({ y: event.state?.y });
 });
 
 // Back online: reload a page that failed to load.
@@ -933,4 +1085,4 @@ if ("serviceWorker" in navigator) {
 	}
 }
 
-show();
+show({ y: history.state?.y }); // after a reload, back to where the page was

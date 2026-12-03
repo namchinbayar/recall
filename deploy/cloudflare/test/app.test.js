@@ -39,6 +39,15 @@ test("a failure is a message that stays, and every message can be dismissed", ()
 	assert.match(page, /<div id="announce" class="sr" aria-live="polite"><\/div>/);
 });
 
+test("Back returns to where the page was, and a late answer never renames another page", () => {
+	const app = read("app/app.js");
+	assert.match(app, /history\.scrollRestoration = "manual"/);                  // the app keeps each entry's place itself
+	assert.match(app, /history\.replaceState\(\{ \.\.\.history\.state, y: Math\.round\(scrollY\) \}, ""\)/);
+	assert.match(app, /show\(\{ y: event\.state\?\.y \}\)/);                      // Back and Forward return to it
+	assert.match(app, /if \(y > 0\) scrollTo\(0, y\);/);                          // once the page's data is on the page
+	assert.match(app, /if \(!live\(\)\) return;[^\n]*\n\tdocument\.title = /);    // an item that loads late leaves the title alone
+});
+
 test("the manifest can be installed: a fixed id and icons that exist", () => {
 	const manifest = JSON.parse(read("app/manifest.webmanifest"));
 	assert.equal(manifest.id, "/");

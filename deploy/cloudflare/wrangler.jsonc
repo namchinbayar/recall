@@ -10,6 +10,11 @@
 	"preview_urls": false,
 	// The public name, as a Worker custom domain: Cloudflare creates and owns its DNS record.
 	"routes": [{ "pattern": "recall.example.com", "custom_domain": true }],
+	// recall's own address is an AgentMail inbox the Worker reads (README here, "Saving by
+	// mail"); nothing in this file sets it up. An address listed here would instead reach the
+	// Worker's email handler through Cloudflare Email Routing, which needs the zone's own MX
+	// records, so it does not fit a zone whose mail is hosted elsewhere.
+	// "addresses": ["keep@recall.example.com"],
 	"observability": { "enabled": true },
 	// The recall app: the files in ./app, served by Cloudflare without running the Worker.
 	// Any other page address gets the app's one page. The paths listed here always go to the
@@ -31,6 +36,9 @@
 			}
 		}
 	],
+	// Files that came by mail, kept as they arrived; only the Worker reads the bucket.
+	// Off until R2 is switched on for the account and the bucket exists.
+	// "r2_buckets": [{ "binding": "ORIGINALS", "bucket_name": "recall-originals" }],
 	"durable_objects": {
 		"bindings": [{ "name": "RECALL", "class_name": "RecallServer" }]
 	},

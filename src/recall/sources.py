@@ -1,9 +1,15 @@
-"""Turn a path, URL, or raw string into (source_id, title, text)."""
+"""Turn a path, URL, or raw string into (source_id, title, text).
+
+A page whose text is drawn by its scripts reads as almost nothing when fetched plainly. When
+CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_BROWSER_TOKEN are set, such a page is loaded once more in a
+real browser (Cloudflare Browser Run, its /markdown quick action) and that text is kept. Only
+the page's address is sent there. Unset, or when the browser fails, the plain read stands."""
 
 from __future__ import annotations
 
 import hashlib
 import io
+import os
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -14,6 +20,8 @@ from pypdf import PdfReader
 
 
 MAX_FETCH_BYTES = 30_000_000   # of one page or PDF; more than that is not something to read whole
+RENDER_BELOW = 400             # characters: a page that reads as less than this was probably drawn by its scripts
+RENDER_API = "https://api.cloudflare.com/client/v4/accounts/{account}/browser-run/markdown"
 
 
 def _is_url(s: str) -> bool:
@@ -34,13 +42,38 @@ def _fetch(url: str) -> tuple[bytes, str, str]:
         return bytes(data), resp.headers.get("content-type", ""), resp.encoding or "utf-8"
 
 
+def _is_pdf(data: bytes, content_type: str) -> bool:
+    return "application/pdf" in content_type.lower() or data.startswith(b"%PDF-")
+
+
+def rendered(url: str) -> str:
+    """The page as Markdown after a browser loaded it and its scripts ran; "" when that is not
+    set up or did not work, which is never a reason to fail the save."""
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token = os.environ.get("CLOUDFLARE_BROWSER_TOKEN", "").strip()
+    if not (account and token):
+        return ""
+    try:
+        resp = httpx.post(RENDER_API.format(account=account), timeout=60,
+                          headers={"Authorization": f"Bearer {token}"},
+                          json={"url": url, "gotoOptions": {"waitUntil": "networkidle0"}})
+        reply = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        print(f"the browser could not load {url} ({type(exc).__name__}); keeping the plain read", file=sys.stderr)
+        return ""
+    if resp.status_code != 200 or not reply.get("success") or not isinstance(reply.get("result"), str):
+        print(f"the browser could not load {url} (HTTP {resp.status_code}); keeping the plain read", file=sys.stderr)
+        return ""
+    return reply["result"]
+
+
 def _pdf_text(reader: PdfReader) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
 
 def from_response(url: str, data: bytes, content_type: str, encoding: str, title: str | None = None) -> tuple[str, str, str]:
     """(source, title, text) for what a URL returned: a PDF is read as a PDF, anything else as a page."""
-    if "application/pdf" in content_type.lower() or data.startswith(b"%PDF-"):
+    if _is_pdf(data, content_type):
         try:
             reader = PdfReader(io.BytesIO(data))
             text = _pdf_text(reader)
@@ -68,7 +101,12 @@ def load(target: str, title: str | None = None) -> tuple[str, str, str]:
 
     if _is_url(target):
         data, content_type, encoding = _fetch(target)
-        return from_response(target, data, content_type, encoding, title)
+        source, found_title, text = from_response(target, data, content_type, encoding, title)
+        if len(text.strip()) < RENDER_BELOW and not _is_pdf(data, content_type):
+            drawn = rendered(target)
+            if len(drawn.strip()) > len(text.strip()):
+                text = drawn
+        return source, found_title, text
 
     path = Path(target).expanduser()
     if not path.is_file():

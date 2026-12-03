@@ -50,7 +50,7 @@ def store(
             "text": piece,
             "embedding": vec,
             "tags": tags or [],
-            "model": settings.voyage_model,
+            "model": settings.doc_model,
             "created_at": now,
             **(extra or {}),
         }

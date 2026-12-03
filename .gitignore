@@ -7,5 +7,5 @@ dist/
 
 # Cloudflare deployment: local settings and wrangler state
 deploy/cloudflare/settings.local.json
-deploy/cloudflare/.wrangler/
+.wrangler/
 deploy/cloudflare/wrangler.deploy.jsonc

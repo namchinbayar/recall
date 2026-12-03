@@ -50,6 +50,10 @@ class Settings:
     collection: str = "chunks"
     index_name: str = "vector_index"
     voyage_model: str = "voyage-4"
+    # What is stored may be embedded by a larger model of the same series than the questions are
+    # (VOYAGE_DOCUMENT_MODEL): Voyage's 4 series shares one space, so a stored chunk gets the better
+    # model once and every search keeps the faster one. Unset: the same model for both.
+    document_model: str | None = None
     dimensions: int = 1024
     voyage_base_url: str | None = None
     text_index_name: str = "text_index"
@@ -60,6 +64,11 @@ class Settings:
     # credentials in the URI, so an instance can share the cluster address without the main user's password.
     mongodb_username: str | None = None
     mongodb_password: str | None = None
+
+    @property
+    def doc_model(self) -> str:
+        """The model stored chunks are embedded with."""
+        return self.document_model or self.voyage_model
 
 
 def _require(name: str) -> str:
@@ -86,6 +95,7 @@ def load() -> Settings:
         collection=os.environ.get("RECALL_COLLECTION", "chunks"),
         index_name=os.environ.get("RECALL_INDEX", "vector_index"),
         voyage_model=os.environ.get("VOYAGE_MODEL", "voyage-4"),
+        document_model=os.environ.get("VOYAGE_DOCUMENT_MODEL", "").strip() or None,
         dimensions=int(os.environ.get("VOYAGE_DIMENSIONS", "1024")),
         voyage_base_url=os.environ.get("VOYAGE_BASE_URL") or None,
         text_index_name=os.environ.get("RECALL_TEXT_INDEX", "text_index"),

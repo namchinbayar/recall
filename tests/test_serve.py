@@ -67,9 +67,9 @@ def test_context_honours_limits_and_bad_values():
     assert serve.context(None, {"query": "x", "min_score": 0.1}, find)["count"] == 4
     assert serve.context(None, {"query": "x", "min_score": 0.1, "limit": 1}, find)["count"] == 1
     assert serve.context(None, {"query": "x", "min_score": "high", "limit": "many", "max_chars": 5}, find)["count"] == 3
-    nothing = {"ok": True, "count": 0, "text": "", "scores": [], "ids": [], "items": []}
+    nothing = {"ok": True, "count": 0, "text": "", "scores": [], "ids": [], "items": [], "queries": []}
     assert serve.context(None, {"query": "   "}, find) == nothing
-    assert serve.context(None, {"query": "x", "min_score": 0.99}, find) == nothing
+    assert serve.context(None, {"query": "x", "min_score": 0.99}, find) == {**nothing, "queries": ["x"]}
     many = lambda *a, **kw: [hit("Same session (2026-11-09)", f"part {i}", 0.9 - i / 100, ["session-note"]) for i in range(5)]
     out = serve.context(None, {"query": "x"}, many)
     assert out["count"] == 2 and out["scores"] == [0.9, 0.89]                 # two excerpts per source at most
@@ -87,6 +87,23 @@ def test_context_gives_a_conversation_each_item_once():
     assert serve.context(None, {"query": "why did syncd stop?", "min_score": 0.1, "seen": everything}, find)["count"] == 0
 
 
+def test_context_leaves_out_sources_the_caller_already_has_at_hand():
+    files = lambda *a, **kw: [
+        Hit(source="file:/home/ada/Projects/app/README.md", title="README.md", chunk_index=3, text="How the sink starts.", score=0.9, tags=["app"]),
+        Hit(source="file:/home/ada/Projects/app-old/NOTES.md", title="NOTES.md", chunk_index=0, text="The old sink.", score=0.8, tags=["app"]),
+        hit("A memory about the sink", "The sink waits for DNS.", 0.7, ["memory"]),
+    ]
+    request = {"query": "how does the sink start after boot?", "exclude_sources": ["file:/home/ada/Projects/app/"]}
+    out = serve.context(None, request, files)
+    assert out["ids"] == ["file:/home/ada/Projects/app-old/NOTES.md#0", "x:A memory about the sink#0"]   # a prefix, not a lookalike
+    assert serve.context(None, {**request, "exclude_sources": []}, files)["count"] == 3
+    assert serve.context(None, {**request, "exclude_sources": "file:"}, files)["count"] == 3              # not a list: ignored
+    assert serve.context(None, {**request, "exclude_sources": ["", 7, None]}, files)["count"] == 3
+    find.calls.clear()
+    serve.context(None, {"query": "x", "exclude_sources": ["file:/srv/"]}, find)
+    assert find.calls[-1][1]["limit"] == 12                                                              # asks for more, to have some left
+
+
 def test_context_reads_a_short_follow_up_with_the_message_before_it():
     serve.context(None, {"query": "and the other one?", "previous": "Which monitor is the main one on the desktop?"}, find)
     assert find.calls[-1][0] == "Which monitor is the main one on the desktop? and the other one?"
@@ -97,6 +114,66 @@ def test_context_reads_a_short_follow_up_with_the_message_before_it():
     assert find.calls[-1][0] == "same again"
     assert serve.context(None, {"query": "why did syncd stop?", "min_score": 0.72}, find)["scores"] == [0.91, 0.74]
     assert serve.context(None, {"query": "and why?", "min_score": 0.72}, find)["scores"] == [0.91]    # alone, a short one needs 0.82
+
+
+def test_context_searches_a_project_message_with_the_projects_name():
+    out = serve.context(None, {"query": "could the layout be simpler?", "folder": "~/Projects/recall"}, find)
+    assert find.calls[-1][0] == "recall project: could the layout be simpler?" and out["queries"] == [find.calls[-1][0]]
+    serve.context(None, {"query": "could the recall layout be simpler?", "folder": "~/Projects/recall"}, find)
+    assert find.calls[-1][0] == "could the recall layout be simpler?"                  # it names the project already
+    serve.context(None, {"query": "could the layout be simpler?", "folder": "~"}, find)
+    assert find.calls[-1][0] == "could the layout be simpler?"                         # home is every project at once
+    serve.context(None, {"query": "and the other one?", "previous": "Which monitor is the main one?", "folder": "~/Projects/recall"}, find)
+    assert find.calls[-1][0] == "recall project: Which monitor is the main one? and the other one?"   # a follow-up stays one search
+
+
+def test_context_gives_each_subject_of_a_message_its_best_hit():
+    by_query = {
+        "chime and backup": [hit("chime note", "the chime", 0.90), hit("chime session", "more chime", 0.85),
+                             hit("chime again", "chime once more", 0.80), hit("chime four", "and again", 0.78)],
+        "the chime": [hit("chime note", "the chime", 0.95)],
+        "the backup": [hit("backup note", "restic runs nightly", 0.60), hit("weak", "something else", 0.30)],
+    }
+    asked = []
+
+    def each(settings, query, **kw):
+        asked.append(query)
+        return list(by_query[query])
+
+    out = serve.context(None, {"query": "the chime is back and the backup did not run", "limit": 3}, each,
+                        searches=lambda *a: list(by_query))
+    assert sorted(asked) == sorted(by_query) and out["queries"] == list(by_query)
+    assert out["scores"] == [0.95, 0.85, 0.6]                # best first; a chunk once, with its best score
+    assert "backup note" in out["text"] and "weak" not in out["text"]        # the second subject keeps a place; the bar still holds
+
+    asked.clear()
+    quiet = serve.context(None, {"query": "rename that variable"}, each, searches=lambda *a: [])
+    assert quiet["count"] == 0 and quiet["queries"] == [] and asked == []    # nothing to search for: nothing is searched
+
+
+def test_context_hands_the_message_its_folder_and_the_one_before_to_the_rewriter():
+    got = []
+    serve.context(None, {"query": "and why?", "previous": "Which monitor is the main one?", "folder": "~/Projects/recall"}, find,
+                  searches=lambda settings, query, previous, folder, whole: got.append((query, previous, folder, whole)) or [whole])
+    assert got == [("and why?", "Which monitor is the main one?", "~/Projects/recall", "Which monitor is the main one? and why?")]
+
+
+def test_context_keeps_a_message_from_the_model_when_asked_to(monkeypatch):
+    how = []
+    monkeypatch.setattr(serve.rewrite, "queries", lambda query, *a, model=True, **kw: how.append(model) or [query])
+    serve.context(None, {"query": "which terminal do I use"}, find)
+    serve.context(None, {"query": "which terminal do I use", "rewrite": False}, find)
+    assert serve.answer(None, json.dumps({"op": "context", "query": "which terminal do I use"}), find, plain=True)["ok"]
+    assert how == [True, False, False]          # by request, and always on the plain socket
+
+
+def test_serve_listens_on_a_plain_socket_too(server):
+    plain = serve.plain_socket_path(server)
+    for _ in range(100):
+        if plain.exists():
+            break
+        time.sleep(0.02)
+    assert plain.name == "recall-plain.sock" and plain.stat().st_mode & 0o777 == 0o600
 
 
 def test_context_says_which_memories_were_learned():
@@ -402,7 +479,10 @@ def test_open_items_groups_notes_newest_first():
     later = dict(at, now=datetime(2026, 11, 18, tzinfo=timezone.utc))      # session:a is now 9 days old, session:b 8
     aged = serve.open_items(None, {"days": 30}, **later)
     assert [n["kinds"] for n in aged["notes"]] == [["todo"], ["step"]]
-    assert [n["kinds"] for n in serve.open_items(None, {"days": 30, "all": True}, **later)["notes"]] == [["todo", "idea"], ["step", "check"]]
+    assert (fresh["hidden"], aged["hidden"]) == (0, 2)                    # and are counted, so a reader can say so
+    everything = serve.open_items(None, {"days": 30, "all": True}, **later)
+    assert [n["kinds"] for n in everything["notes"]] == [["todo", "idea"], ["step", "check"]] and everything["hidden"] == 0
+    assert serve.open_items(None, {"days": 30, "kinds": ["step"]}, **later)["hidden"] == 0   # only of the kinds asked for
     only = serve.open_items(None, {"days": 30, "kinds": ["step"]}, **at)
     assert [n["source"] for n in only["notes"]] == ["session:a"] and only["notes"][0]["items"] == ["The Gmail connector needs reconnecting."]
 

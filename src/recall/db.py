@@ -40,7 +40,7 @@ def search_collections(settings: Settings) -> list[Collection]:
 
 
 def turns(settings: Settings) -> Collection:
-    """Finished Hermes exchanges in full, kept for `recall learn`. Never searched."""
+    """Finished Hermes and Claude Code exchanges in full, kept for `recall learn`. Never searched."""
     return client(settings)[settings.db_name]["turns"]
 
 

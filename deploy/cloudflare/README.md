@@ -81,6 +81,48 @@ wrangler secret put RECALL_VAULT_SECRET --name recall-online < ~/.config/recall/
 curl https://recall.example.com/healthz    # {"ok":true}
 ```
 
+### Saving by mail
+
+The main README, "Saving by mail", says what a mail becomes. recall's address is an
+AgentMail inbox. Every five minutes, on the timer that keeps the container awake, the
+Worker asks AgentMail for the inbox's unread mail (`src/mail.js`, `collectMail`),
+hands each message whole to recall in the container, and labels it in the inbox:
+`recall-saved`, or `recall-refused` when recall would not take it (the reason is in
+the Worker's log). A mail recall could not take just then stays unread for the next
+round. AgentMail leaves mail it could not authenticate, spam and blocked senders out
+of what it lists, so those never arrive.
+
+Settings:
+
+| Name | What it is |
+| --- | --- |
+| `RECALL_MAIL_INBOX` | the inbox's address (`settings.local.json`) |
+| `RECALL_MAIL_FROM` | the addresses that may save, comma separated (`settings.local.json`); without it every mail is refused |
+| `AGENTMAIL_API_KEY` | a secret: `wrangler secret put AGENTMAIL_API_KEY --name recall-online`. It only needs to read and label messages of that inbox |
+
+Without `RECALL_MAIL_INBOX` or the key nothing is asked. The Worker and its container
+share a key made anew each time the container starts (`RECALL_INTERNAL_KEY`, kept in
+the Durable Object's storage); it is how recall knows a mail was handed over by this
+Worker. `/internal/*` is never answered from outside.
+
+Attachments are kept in the R2 bucket `recall-originals` (binding `ORIGINALS`,
+commented out in `wrangler.jsonc` until R2 is switched on for the account and
+`wrangler r2 bucket create recall-originals` has run). Without the bucket an
+attachment is still saved by what it says, with no original to open. A kept file is
+served at `/api/v1/original?key=...` to the owner's sign-in only (the app's session
+or a sign-in token; an agent key is refused).
+
+The Worker also has an `email` handler for Cloudflare Email Routing (`addresses` in
+`wrangler.jsonc`, commented out). It is not used: Email Routing takes over a zone's
+own MX records ("Non-Cloudflare MX records exist", error 2008) and a subdomain can
+only be added once the apex is onboarded, so it cannot serve a domain whose mail is
+at another provider (checked 2026-12-02: onboarding the apex would have replaced
+its MX and SPF records).
+
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_BROWSER_TOKEN` (a secret; a token with the
+"Browser Run - Edit" permission) are passed to the container when set, so a mailed
+link to a page that needs a browser is read in one.
+
 `deploy.sh` uses podman, so no root daemon is needed. wrangler's own build works only
 with Docker: with podman the pushed image gets a different digest than the one wrangler
 asks Cloudflare for, so the script pushes the image itself and deploys by that digest.

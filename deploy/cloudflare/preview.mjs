@@ -75,7 +75,14 @@ const openNotes = [
 		{ id: "open:3123456789ab", kind: "step", text: "Book the table for Saturday." },
 		{ id: "open:6123456789ab", kind: "waiting", text: "The restaurant will confirm by email." },
 	] },
+	{ source: "session:demo-3", title: "Moving the notes to the new laptop", at: ago(14_500), folder: "~/Notes", kind: "claude", items: [
+		{ id: "open:7123456789ab", kind: "todo", text: "The old laptop still holds the scanned receipts." },
+		{ id: "open:8123456789ab", kind: "check", text: "The copy was not compared file by file." },
+		{ id: "open:a123456789ab", kind: "idea", text: "The notes could sync through a shared folder." },
+	] },
 ];
+// As the server does: an unverified note or an idea older than a week is left out unless asked for.
+const agedOut = (note, item) => ["check", "idea"].includes(item.kind) && Date.now() - Date.parse(`${note.at}Z`) > 7 * 86_400_000;
 const closedItems = [
 	{ id: "open:9123456789ab", text: "Nothing is pushed to GitHub.", how: "done", why: "The session pushed the branch and opened a pull request.",
 		quote: "Pushed the branch.", by: "session:demo-1", at: ago(200), title: "Earlier work on the Home page" },
@@ -85,10 +92,16 @@ async function sample(method, url, body) {
 	const path = url.pathname.slice("/api/v1".length);
 	const q = url.searchParams;
 	if (method === "GET" && path === "/open") {
-		const notes = openNotes.map((n) => ({ ...n, items: n.items.filter((i) => !closedItems.some((c) => c.id === i.id)) })).filter((n) => n.items.length);
+		const old = q.get("old") === "1";
+		let hidden = 0;
+		const notes = openNotes.map((n) => ({ ...n, items: n.items.filter((i) => {
+			if (closedItems.some((c) => c.id === i.id)) return false;
+			if (!old && agedOut(n, i)) { hidden += 1; return false; }
+			return true;
+		}) })).filter((n) => n.items.length);
 		const kinds = {};
 		for (const item of notes.flatMap((n) => n.items)) kinds[item.kind] = (kinds[item.kind] ?? 0) + 1;
-		return [200, { days: Math.min(Number(q.get("days") ?? 14), 90), total: notes.reduce((sum, n) => sum + n.items.length, 0), notes, kinds }];
+		return [200, { days: Math.min(Number(q.get("days") ?? 14), 90), total: notes.reduce((sum, n) => sum + n.items.length, 0), notes, kinds, hidden }];
 	}
 	if (method === "GET" && path === "/open/closed") return [200, { closed: closedItems }];
 	if (method === "POST" && /^\/open\/[^/]+\/done$/.test(path)) {
@@ -108,17 +121,18 @@ async function sample(method, url, body) {
 		return [200, { memories: memories.length, learned: memories.filter((m) => m.kind === "learned").length, retired: retired.length,
 			unread_turns: 2, last_read: ago(240), profile_written: ago(5000) }];
 	}
-	if (method === "GET" && path === "/search") {
-		const words = (q.get("q") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+	if ((method === "GET" || method === "POST") && path === "/search") {
+		const asked = method === "POST" ? (body ?? {}) : { q: q.get("q"), events: q.get("events") === "1" };
+		const words = (asked.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
 		const pool = [
 			...sources.map((s) => ({ source: s.id, title: s.title, kind: s.kind, tags: s.tags, text: (texts[s.id] ?? [s.title])[0], at: s.at })),
 			...memories.map((m) => ({ source: m.id, title: "Memory", kind: m.kind, tags: m.tags, text: m.text, at: m.at })),
-			...(q.get("events") === "1" ? events.map((e, i) => ({ source: `event:${i}`, title: e.title, kind: e.kind, tags: ["event"], text: e.text, at: e.at })) : []),
+			...(asked.events ? events.map((e, i) => ({ source: `event:${i}`, title: e.title, kind: e.kind, tags: ["event"], text: e.text, at: e.at })) : []),
 		];
 		const hits = pool.map((row) => ({ ...row, id: `${row.source}#0`, chunk: 0,
 			score: words.filter((w) => `${row.title} ${row.text}`.toLowerCase().includes(w)).length / Math.max(words.length, 1) }))
 			.filter((row) => row.score > 0).sort((a, b) => b.score - a.score);
-		return [200, { query: q.get("q"), hits }];
+		return [200, { query: asked.q, hits }];
 	}
 	if (method === "GET" && path === "/memories") {
 		const rows = q.get("learned") === "1" ? memories.filter((m) => m.kind === "learned") : memories;

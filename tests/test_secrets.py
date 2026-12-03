@@ -42,7 +42,7 @@ def test_an_ordinary_fact_is_stored(monkeypatch):
     stored = []
     monkeypatch.setattr(embed, "embed_documents", lambda settings, texts: [[0.0] for _ in texts])
     monkeypatch.setattr(db, "chunks", lambda settings: type("C", (), {"insert_one": staticmethod(stored.append)}))
-    settings = type("S", (), {"voyage_model": "voyage-4"})
+    settings = type("S", (), {"voyage_model": "voyage-4", "doc_model": "voyage-4"})
     source = memory.remember(settings, "The owner runs niri on CachyOS and prefers Chrome Beta.")
     assert source.startswith("memory:") and stored[0]["text"].startswith("The owner runs niri")
 

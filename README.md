@@ -46,6 +46,9 @@ uv run recall add ~/notes/niri.md --tag desktop --tag config
 cat snippet.txt | uv run recall add - --title "that snippet"
 uv run recall add paper.pdf
 uv run recall add https://example.com/paper.pdf   # a PDF at a URL is read as a PDF
+# A page that only fills in once its scripts run reads as nothing this way. With
+# CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_BROWSER_TOKEN set, such a page is loaded
+# again in a browser (Cloudflare Browser Run) and that text is saved.
 
 uv run recall search "how does the compositor reload its config"
 uv run recall search "sleep tracking" --tag health -n 10 --full
@@ -332,12 +335,42 @@ Three parts:
 - `recall serve` (`recall-serve.service`) holds the database and Voyage
   connections and answers on a Unix socket only this user can open
   (`$XDG_RUNTIME_DIR/recall.sock`). A request is one JSON line:
-  `{"op": "context", "query": "..."}`. It runs the normal hybrid search with a
-  smaller rerank pool (12 candidates instead of 30) and returns only what the
-  reranker scores at 0.55 or higher, as short excerpts. On a test set,
-  questions about saved material scored 0.6 to 0.9 at the top and unrelated
-  prompts 0.3 to 0.45, so small talk gets nothing. A warm request takes about
-  0.3 to 0.5 seconds.
+  `{"op": "context", "query": "..."}`. It runs the normal hybrid search (the
+  reranker reads 40 candidates) and returns only what the reranker scores at
+  0.55 or higher, as short excerpts. On a test set, questions about saved
+  material scored 0.6 to 0.9 at the top and unrelated prompts 0.3 to 0.45, so
+  small talk gets nothing. A warm request takes about 0.3 to 0.5 seconds.
+
+  A message typed to an assistant is not a search query, so it is turned into
+  one to three searches first (`rewrite.py`). A request may carry `folder`, the
+  folder the session runs in: a message inside a project rarely names it
+  ("could the layout be simpler?"), so the project's name is searched with it.
+  A message with two subjects ("fix the chime, and also the backup did not
+  run") is also searched one subject at a time, and each subject's best hit
+  gets a place before the rest are filled by score.
+
+  `RECALL_REWRITE_MODEL` (unset: off) hands this to a small model, for example
+  `claude-haiku-5-5`. It reads the message, the one before it, the folder and
+  the profile, and writes up to two more searches in the words a note would
+  use ("the speaker" becomes the device's name); they run next to the message
+  as typed. When it finds that the message names nothing a note could cover
+  ("rename that variable"), nothing is searched. Measured on 56 everyday
+  prompts: without it the right note came back for 37 of 46 and 7 of 10
+  unrelated prompts stayed quiet; with it 40 of 46 and 10 of 10, at about one
+  second more per prompt (1.4 s instead of 0.3 s). Measured again on 2026-12-02,
+four runs with it on: all 10 unrelated prompts stayed quiet every time (7
+without), and the right note came back for 36 to 40 of 46 (38 without), so
+count on the quiet, not on the extra notes; about one call in five ran out
+of time and fell back to the plain way. `contrib/prompt-eval/prompt_eval.py`
+runs this test against your own prompt set. It needs `ANTHROPIC_API_KEY`
+  and sends each message to that API, so an instance whose conversations must
+  stay on this machine leaves it off. `RECALL_REWRITE_TIMEOUT` (default 1.5
+  seconds) is how long it may take before the plain way is used instead.
+  One caller can stay out while the others use it: a request with
+  `"rewrite": false` is searched the plain way, and so is every request on
+  the second socket `recall serve` opens next to the first
+  (`recall-plain.sock`, or `RECALL_SOCKET_PLAIN`). A Hermes profile whose
+  chats are private sets that path as `socket` in its `recall.json`.
 - `contrib/hermes-memory/recall/` is the Hermes plugin. It needs only the
   socket: no keys, no Python packages. It adds no tools (the MCP server
   provides them). If recall is down or slow, the turn goes on without it. It
@@ -367,6 +400,28 @@ Hermes takes one external provider at a time, so this replaces whichever one
 their defaults are in `contrib/hermes-memory/recall/README.md`.
 `hermes memory status` shows what recall has learned and when it last read a
 conversation.
+
+## Claude Code memory hooks
+
+Claude Code has no memory-provider interface. Without help it reaches recall
+only when the model decides to call a tool. `contrib/claude-hook/` gives it the
+same three behaviours the Hermes plugin has, through Claude Code's hooks and
+the same socket:
+
+- **Session start:** the profile, and what earlier sessions in this folder
+  left open (a worktree counts as its project's folder).
+- **Each prompt:** the same `context` lookup, with the same rules: an item is
+  added once per conversation, a short follow-up is searched with the prompt
+  before it, an acknowledgement or a bare slash command is not searched. Files
+  of the project Claude is working in are left out (`exclude_sources`): it
+  reads those itself. The folder is sent along (`folder`), so a prompt that
+  does not name the project it is typed in is still searched with its name.
+- **End of turn:** the prompt and Claude's closing message go to `turn` with
+  agent `claude`, so `recall learn` keeps facts from Claude sessions too.
+
+The script needs only the socket and the standard library, and a hook that
+fails adds nothing and holds nothing up. Install and settings are in
+`contrib/claude-hook/README.md`.
 
 ## Learning from Hermes conversations
 
@@ -410,6 +465,13 @@ exchange, whole, to `recall serve` (`{"op": "turn", ...}`), which keeps it in
 the `turns` collection for 120 days. Exchanges that exist only as events
 (older ones, and the cloud agent's) are copied in as they are. `turns` is never
 searched, and an exchange that looks like it holds a secret is not kept.
+
+Claude Code sessions are read the same way once the hooks are installed
+(`contrib/claude-hook/`): its Stop hook hands over each prompt with Claude's
+closing message, marked agent `claude`. Only facts are taken from those (tags
+`memory`, `learned`, `claude`). `recall sessions` already writes that
+session's record from the whole transcript, so no second note is written, and
+the model is told that how the code works is not a fact about you.
 
 **Your name in what is stored.** Set `RECALL_OWNER=Ada` in the env file and the
 prompts that write stored text name you: learned facts read "Ada runs niri on
@@ -492,7 +554,7 @@ by the main instance, so turn those off for the profile.
   `learn.py` turns quiet Hermes conversations into facts, a note and the
   profile; `doctor.py` runs the health checks and decides when to alert;
   `serve.py` answers context requests on a local socket.
-- `search.py` retrieves 30+ candidates with `$rankFusion` over Atlas Vector
+- `search.py` retrieves 60+ candidates with `$rankFusion` over Atlas Vector
   Search (meaning) and Atlas Search full text on `title` and `text` (exact
   words: names, ids, error strings), reranks them with Voyage `rerank-3`, and
   adds a small recency bonus (`RECALL_RECENCY_WEIGHT`, default 0.05, halving
@@ -541,6 +603,18 @@ on every pull request and on main.
 `VOYAGE_MODEL` and `VOYAGE_DIMENSIONS`. Vectors from different models are
 not comparable, and the index is built for a fixed dimension count. If you
 change them, drop the collection, recreate the index, and re-add everything.
+
+One exception: Voyage's 4 series (`voyage-4-lite`, `voyage-4`, `voyage-4-large`)
+shares one space. `VOYAGE_DOCUMENT_MODEL` sets the model stored chunks are
+embedded with, apart from the one questions use, and `recall reembed` moves
+what is already stored to it, in place (`--dry-run` counts first). The same
+command moves it back. Measure before keeping it: on this knowledge base
+(9,000 chunks, 2026-12-02) `voyage-4-large` for the chunks gave no gain in
+`recall eval` (114 answers first against 114 to 115, 121 in the top 5 against
+122), because the reranker decides the order and both models put the answer
+among its candidates. `voyage-context-4` (chunks embedded with their document
+around them) was tried on a local copy the same day and was not better either:
+the answer was among the first 40 candidates for 117 questions against 119.
 
 ## Vault
 
@@ -777,6 +851,7 @@ token, checked exactly as for MCP, and each route needs its permission.
 | `GET /me` | any | who is signed in |
 | `GET /status` | read | counts: memories, learned, retired, exchanges waiting |
 | `GET /search?q=&limit=&tags=&events=1&full=1` | read | hits with kind, score, date and an excerpt |
+| `POST /search` `{q, limit, tags, events, full}` | read | the same search; the question stays out of request logs |
 | `GET /memories?limit=&learned=1` | read | recent memories |
 | `POST /memories` `{fact, tags}` | write | stores one fact |
 | `DELETE /memories/{id}` | forget | deletes one memory |
@@ -806,6 +881,31 @@ sessions left open, your own steps first and the other kinds one tap away, with 
 button on each item and the closed ones under Closed, where Reopen puts one back. It can be added to the
 home screen. `node deploy/cloudflare/preview.mjs` opens it on this machine with sample
 data and no sign-in.
+
+### Saving by mail
+
+The online server can have an address of its own (`deploy/cloudflare`, "Saving by mail").
+What is sent there is saved (`src/recall/mail.py`):
+
+- The text of a mail becomes a note titled by its subject, tagged `email`. Forwarding a
+  mail keeps it as it arrived.
+- A mail whose whole text is one link saves the page behind the link, as
+  `recall add <url>` does. This is the way to save a page from a phone.
+- Each attachment (up to 10 of 10 MB) becomes a source of its own, tagged `attachment`:
+  a PDF or a text file by what it says, anything else by its name and the mail it came
+  with. The file itself is kept as it arrived (an R2 bucket only the Worker reads), and
+  the item's page in the apps has "Open the original". A PDF or a picture opens in
+  place; any other kind is handed over as a download.
+
+Only the addresses in `RECALL_MAIL_FROM` may save, and only mail the receiver found
+authentic: an AgentMail inbox hands over nothing it could not authenticate, and for a
+receiver that only marks its verdict recall reads the first `Authentication-Results`
+header, the one the receiving server put on top, and nothing the sender wrote. Mail
+from anyone else, mail over 10 MB, and text that looks like it holds a secret are
+refused: the message gets the label `recall-refused` in the inbox and the reason is
+in the Worker's log. A saved mail gets `recall-saved`, within about five minutes. An attachment whose
+text looks like it holds a secret (an EIN on an invoice counts) is left out while the
+rest of the mail is saved; the vault is the place for it.
 
 ## Event stream (Confluent Kafka)
 

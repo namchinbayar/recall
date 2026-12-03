@@ -162,6 +162,14 @@ def memory_json(row: dict) -> dict:
     return out
 
 
+_HOME = re.compile(r"^/(?:home|Users)/[^/]+(?=/|$)")
+
+
+def _short(folder: str | None) -> str | None:
+    """A session's folder as it is usually written: ~/Projects/recall, not /home/name/Projects/recall."""
+    return _HOME.sub("~", folder) if folder else folder
+
+
 # ----- the work, one function per route (blocking; run in a thread) ----------
 
 def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> dict:
@@ -218,16 +226,19 @@ def do_sources(limit: int) -> dict:
 def do_source(source: str) -> dict:
     rows = list(db.chunks(mcp_server._settings())
                 .find({"source": source, "tags": {"$ne": HIDDEN}},
-                      {"_id": 0, "title": 1, "text": 1, "tags": 1, "created_at": 1, "chunk_index": 1})
+                      {"_id": 0, "title": 1, "text": 1, "tags": 1, "created_at": 1, "chunk_index": 1, "original": 1})
                 .sort("chunk_index", 1).limit(SOURCE_CHUNKS))
     if not rows:
         raise Refused(404, "nothing saved under that id")
     first = rows[0]
-    return {
+    out = {
         "id": source, "title": first["title"], "kind": kind_of(source, first.get("tags") or []),
         "tags": first.get("tags") or [], "at": _when(first.get("created_at")),
         "chunks": [r["text"] for r in rows],
     }
+    if isinstance(kept := first.get("original"), dict) and kept.get("key"):     # a mailed file: the Worker has it (R2)
+        out["original"] = {name: kept.get(name) for name in ("key", "filename", "content_type", "size")}
+    return out
 
 
 def do_events(since: str, source: str | None, limit: int) -> dict:
@@ -250,18 +261,19 @@ def do_event_counts(since: str) -> dict:
     return {"since": since, "total": sum(kinds.values()), "kinds": dict(kinds.most_common())}
 
 
-def do_open(days: int) -> dict:
-    """What sessions left open and nothing has closed, newest session first."""
+def do_open(days: int, old: bool = False) -> dict:
+    """What sessions left open and nothing has closed, newest session first. Unverified caveats
+    and ideas older than a week are left out and counted in `hidden`, unless `old` asks for them."""
     from . import serve
 
-    out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": True})
+    out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": old})
     notes = [{
-        "source": n["source"], "title": n["title"], "at": n["date"], "folder": n["folder"], "kind": n["kind"],
+        "source": n["source"], "title": n["title"], "at": n["date"], "folder": _short(n["folder"]), "kind": n["kind"],
         "items": [{"id": i, "text": t, "kind": k} for i, t, k in zip(n["ids"], n["items"], n["kinds"])],
     } for n in out["notes"]]
     kinds = Counter(item["kind"] for n in notes for item in n["items"])
     return {"days": out["days"], "total": sum(kinds.values()), "notes": notes,
-            "kinds": {k: kinds[k] for k in openitems.KIND_ORDER if kinds[k]}}
+            "kinds": {k: kinds[k] for k in openitems.KIND_ORDER if kinds[k]}, "hidden": out.get("hidden", 0)}
 
 
 def do_open_done(item: str, how: str, why: str) -> dict:
@@ -351,15 +363,28 @@ def register(server, verifier) -> None:
     async def status(request: Request) -> dict:
         return await run(do_status)
 
-    @route("/search", "GET", READ)
-    async def find(request: Request) -> dict:
-        q = " ".join(request.query_params.get("q", "").split())
+    def question(raw: object) -> str:
+        q = " ".join(raw.split()) if isinstance(raw, str) else ""
         if not q:
             raise Refused(400, "q is missing")
         if len(q) > MAX_QUERY:
             raise Refused(413, f"q is longer than {MAX_QUERY:,} characters")
-        return await run(do_search, q, _int(request, "limit", 8, 1, 20), _tags(request.query_params.get("tags")),
-                         _flag(request, "events"), _flag(request, "full"))
+        return q
+
+    @route("/search", "GET", READ)
+    async def find(request: Request) -> dict:
+        return await run(do_search, question(request.query_params.get("q")), _int(request, "limit", 8, 1, 20),
+                         _tags(request.query_params.get("tags")), _flag(request, "events"), _flag(request, "full"))
+
+    @route("/search", "POST", READ)
+    async def find_quietly(request: Request) -> dict:
+        """The same search with the question in the body, so it is not written to request logs."""
+        body = await _body(request)
+        limit = body.get("limit", 8)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise Refused(400, "limit must be a number")
+        return await run(do_search, question(body.get("q")), min(max(limit, 1), 20), _tags(body.get("tags")),
+                         body.get("events") is True, body.get("full") is True)
 
     @route("/memories", "GET", READ)
     async def memories(request: Request) -> dict:
@@ -424,7 +449,7 @@ def register(server, verifier) -> None:
 
     @route("/open", "GET", READ)
     async def open_list(request: Request) -> dict:
-        return await run(do_open, _int(request, "days", 14, 1, 90))
+        return await run(do_open, _int(request, "days", 14, 1, 90), _flag(request, "old"))
 
     @route("/open/closed", "GET", READ)
     async def open_closed(request: Request) -> dict:

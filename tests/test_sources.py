@@ -62,6 +62,46 @@ def test_load_fetches_a_url(monkeypatch):
     assert "fetched words" in sources.load("https://x.test/a.pdf")[2]
 
 
+def test_a_page_drawn_by_its_scripts_is_read_in_a_browser(monkeypatch):
+    shell = b"<html><head><title>Pricing</title></head><body><div id='root'></div><script src='app.js'></script></body></html>"
+    monkeypatch.setattr(sources, "_fetch", lambda url: (shell, "text/html", "utf-8"))
+    asked = []
+    monkeypatch.setattr(sources, "rendered", lambda url: asked.append(url) or "# Pricing\n\nThe team plan is $20 a seat.")
+    assert sources.load("https://x.test/pricing") == ("https://x.test/pricing", "Pricing", "# Pricing\n\nThe team plan is $20 a seat.")
+    monkeypatch.setattr(sources, "rendered", lambda url: "")                      # not set up, or it failed: the plain read stands
+    assert sources.load("https://x.test/pricing")[2] == ""
+    monkeypatch.setattr(sources, "_fetch", lambda url: (pdf("a short pdf"), "application/pdf", "utf-8"))
+    sources.load("https://x.test/a.pdf")
+    assert asked == ["https://x.test/pricing"]                                    # a PDF is never sent to the browser
+
+
+def test_the_browser_is_asked_only_when_it_is_set_up_and_its_failures_are_quiet(monkeypatch):
+    calls = []
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    def post(url, **kw):
+        calls.append((url, kw["headers"]["Authorization"], kw["json"]["url"]))
+        return Reply({"success": True, "result": "# Drawn"})
+
+    monkeypatch.setattr(sources.httpx, "post", post)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    assert sources.rendered("https://x.test/p") == "" and calls == []
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_BROWSER_TOKEN", "tok")
+    assert sources.rendered("https://x.test/p") == "# Drawn"
+    assert calls == [("https://api.cloudflare.com/client/v4/accounts/acct/browser-run/markdown", "Bearer tok", "https://x.test/p")]
+    monkeypatch.setattr(sources.httpx, "post", lambda url, **kw: Reply({"success": False, "errors": [{"message": "no"}]}))
+    assert sources.rendered("https://x.test/p") == ""
+
+
 @pytest.fixture
 def site():
     """A web server on this machine: /paper.pdf and /big."""
