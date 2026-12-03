@@ -510,7 +510,7 @@ async function home({ paint, live }) {
 	/** Paint, and leave the cursor in the search field when it was there. */
 	const lay = (...nodes) => {
 		const typing = find.contains(document.activeElement);
-		paint(...nodes);
+		paint(el("h1", { class: "sr" }, "Home"), ...nodes);
 		if (typing && live()) find.querySelector("input").focus({ preventScroll: true });
 	};
 	const load = async () => {
@@ -626,8 +626,8 @@ async function search({ params, paint, live }) {
 
 	results.replaceChildren(wait());
 	try {
-		const query = new URLSearchParams({ q, limit: "12", ...(events ? { events: "1" } : {}) });
-		const { hits = [] } = await api(`/search?${query}`);
+		// In the body, not the address: what is searched for stays out of the request logs.
+		const { hits = [] } = await api("/search", { method: "POST", body: { q, limit: 12, events } });
 		if (!live()) return;
 		results.replaceChildren(
 			el("p", { class: "label", role: "status" }, hits.length ? plural(hits.length, "result") : "Nothing found"),

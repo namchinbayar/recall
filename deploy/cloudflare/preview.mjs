@@ -121,17 +121,18 @@ async function sample(method, url, body) {
 		return [200, { memories: memories.length, learned: memories.filter((m) => m.kind === "learned").length, retired: retired.length,
 			unread_turns: 2, last_read: ago(240), profile_written: ago(5000) }];
 	}
-	if (method === "GET" && path === "/search") {
-		const words = (q.get("q") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+	if ((method === "GET" || method === "POST") && path === "/search") {
+		const asked = method === "POST" ? (body ?? {}) : { q: q.get("q"), events: q.get("events") === "1" };
+		const words = (asked.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
 		const pool = [
 			...sources.map((s) => ({ source: s.id, title: s.title, kind: s.kind, tags: s.tags, text: (texts[s.id] ?? [s.title])[0], at: s.at })),
 			...memories.map((m) => ({ source: m.id, title: "Memory", kind: m.kind, tags: m.tags, text: m.text, at: m.at })),
-			...(q.get("events") === "1" ? events.map((e, i) => ({ source: `event:${i}`, title: e.title, kind: e.kind, tags: ["event"], text: e.text, at: e.at })) : []),
+			...(asked.events ? events.map((e, i) => ({ source: `event:${i}`, title: e.title, kind: e.kind, tags: ["event"], text: e.text, at: e.at })) : []),
 		];
 		const hits = pool.map((row) => ({ ...row, id: `${row.source}#0`, chunk: 0,
 			score: words.filter((w) => `${row.title} ${row.text}`.toLowerCase().includes(w)).length / Math.max(words.length, 1) }))
 			.filter((row) => row.score > 0).sort((a, b) => b.score - a.score);
-		return [200, { query: q.get("q"), hits }];
+		return [200, { query: asked.q, hits }];
 	}
 	if (method === "GET" && path === "/memories") {
 		const rows = q.get("learned") === "1" ? memories.filter((m) => m.kind === "learned") : memories;

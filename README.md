@@ -851,6 +851,7 @@ token, checked exactly as for MCP, and each route needs its permission.
 | `GET /me` | any | who is signed in |
 | `GET /status` | read | counts: memories, learned, retired, exchanges waiting |
 | `GET /search?q=&limit=&tags=&events=1&full=1` | read | hits with kind, score, date and an excerpt |
+| `POST /search` `{q, limit, tags, events, full}` | read | the same search; the question stays out of request logs |
 | `GET /memories?limit=&learned=1` | read | recent memories |
 | `POST /memories` `{fact, tags}` | write | stores one fact |
 | `DELETE /memories/{id}` | forget | deletes one memory |

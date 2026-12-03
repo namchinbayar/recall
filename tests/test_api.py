@@ -70,7 +70,7 @@ def calls(monkeypatch):
 
 
 EVERY_ROUTE = [
-    ("GET", "/api/v1/me"), ("GET", "/api/v1/status"), ("GET", "/api/v1/search?q=x"),
+    ("GET", "/api/v1/me"), ("GET", "/api/v1/status"), ("GET", "/api/v1/search?q=x"), ("POST", "/api/v1/search"),
     ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
     ("GET", "/api/v1/retired"), ("POST", f"/api/v1/retired/{MEMORY}/restore"), ("POST", "/api/v1/notes"),
     ("GET", "/api/v1/sources"), ("GET", "/api/v1/source?id=note:abc"), ("GET", "/api/v1/events"),
@@ -118,6 +118,7 @@ def test_a_wrong_scheme_or_an_empty_token_is_refused(http, calls):
 
 @pytest.mark.parametrize("method, path, scope", [
     ("GET", "/api/v1/search?q=x", "recall:write recall:forget"),          # reading needs recall:read
+    ("POST", "/api/v1/search", "recall:write recall:forget"),
     ("POST", "/api/v1/memories", "recall:read recall:forget"),            # saving needs recall:write
     ("POST", "/api/v1/notes", "recall:read"),
     ("POST", f"/api/v1/retired/{MEMORY}/restore", "recall:read"),
@@ -131,6 +132,31 @@ def test_each_route_needs_its_own_permission(http, calls, method, path, scope):
     assert resp.status_code == 403
     assert "permission" in resp.json()["error"]
     assert calls == []
+
+
+def test_search_takes_the_question_in_the_body_too(http, calls):
+    resp = http.post("/api/v1/search", json={"q": "  which   terminal ", "limit": 99, "tags": ["memory", "setup"], "events": True},
+                     headers=bearer())
+    assert resp.status_code == 200 and resp.json() == {"query": "which terminal", "hits": []}
+    assert http.post("/api/v1/search", json={"q": "x"}, headers=bearer()).status_code == 200
+    assert calls == [("do_search", "which terminal", 20, ["memory", "setup"], True, False), ("do_search", "x", 8, [], False, False)]
+
+
+@pytest.mark.parametrize("body, status", [
+    ({}, 400), ({"q": "   "}, 400), ({"q": 7}, 400), ({"q": "x" * 1001}, 413), ({"q": "x", "limit": "many"}, 400),
+    ({"q": "x", "limit": True}, 400), ({"q": "x", "tags": ["ok", "<script>"]}, 400),
+])
+def test_search_in_the_body_refuses_what_it_cannot_use(http, calls, body, status):
+    assert http.post("/api/v1/search", json=body, headers=bearer()).status_code == status
+    assert calls == []
+
+
+@pytest.mark.parametrize("folder, shown", [
+    ("/home/someone/Projects/recall", "~/Projects/recall"), ("/Users/someone/code", "~/code"), ("/home/someone", "~"),
+    ("/tmp", "/tmp"), ("~/x", "~/x"), ("/homestead/x", "/homestead/x"), (None, None),
+])
+def test_a_session_folder_is_shown_from_the_home_folder(folder, shown):
+    assert api._short(folder) == shown
 
 
 def test_me_says_who_is_signed_in_and_needs_no_particular_permission(http):
