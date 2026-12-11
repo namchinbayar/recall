@@ -156,3 +156,14 @@ async def test_open_items_are_listed_with_ids_and_closed_only_by_a_real_id(monke
         assert missing.is_error and "no session note" in missing.content[0].text
         bad = await client.call_tool("reopen_open_item", {"item": "memory:0123456789ab"})
         assert bad.is_error and "open:0123456789ab" in bad.content[0].text
+
+
+@pytest.mark.anyio
+async def test_remember_passes_replaces_through(calls):
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        await client.call_tool("remember", {"fact": "Sam uses WezTerm."})
+        await client.call_tool("remember", {"fact": "Sam uses Ghostty.", "replaces": "memory:0123456789ab"})
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert calls == [("remember", {"fact": "Sam uses WezTerm."}),
+                     ("remember", {"fact": "Sam uses Ghostty.", "replaces": "memory:0123456789ab"})]
+    assert "replaces" in tools["remember"].input_schema["properties"]

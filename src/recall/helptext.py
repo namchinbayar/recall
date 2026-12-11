@@ -7,6 +7,8 @@ SAVE THINGS
   recall add <url|file|->  [--tag t] [--title x]   save an article, file, PDF, or stdin
   recall list                                      what is stored
   recall rm <source>                               remove one source (id from `list`)
+  recall remember "..." [--tag t] [--replaces ID]  store one fact; --replaces retires the memory it
+                                                   corrects (`learned --restore` brings it back)
   recall sync [--dry-run] [--prune]                save new and changed files from sync.toml,
                                                    remove deleted ones (recall-sync.service loops it)
   recall sessions [--since 30d] [--dry-run]        a short note per finished Claude Code session:

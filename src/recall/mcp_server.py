@@ -31,6 +31,8 @@ machine metrics, shared by all their assistants. When you do not already know th
 profile once at the start; call catch_up to see what they and their other assistants worked \
 on lately and what was left open. When they say they did something that is on that list, or \
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
+When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
+and the old memory's id in replaces; use forget only for something that should not be kept at all. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
@@ -199,14 +201,19 @@ def reopen_open_item(item: Annotated[str, Field(description="The id of a closed 
 def remember(
     fact: Annotated[str, Field(description=config.personal("One standalone sentence, e.g. '{Owner} runs niri on CachyOS.'"))],
     tags: Annotated[list[str] | None, Field(description="Optional topic tags.")] = None,
+    replaces: Annotated[str | None, Field(description=(
+        "Id of a stored memory this fact corrects, memory:xxxxxxxxxxxx. That memory is retired "
+        "(kept, but out of search) and can be restored."))] = None,
 ) -> str:
-    """Store one durable fact (a preference, decision, correction, or fact about their setup)."""
-    return _run("remember", {"fact": fact, "tags": tags})
+    """Store one durable fact (a preference, decision, correction, or fact about their setup).
+    To correct a stored memory, pass its id in replaces rather than forgetting it."""
+    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces})
 
 
 @tool(FORGET_SCOPE, title="Forget a memory", annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def forget(source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")]) -> str:
-    """Delete one memory by id, e.g. when a stored fact is wrong. Only memory:* ids."""
+    """Delete one memory by id, for something that should not be kept at all. Only memory:* ids.
+    To correct a fact, call remember with replaces instead: that keeps the old one restorable."""
     return _run("forget", {"source": source})
 
 

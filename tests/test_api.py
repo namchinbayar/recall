@@ -185,7 +185,25 @@ def test_saving_a_memory_and_a_note(http, calls):
     assert (resp.status_code, resp.json()) == (201, {"id": MEMORY})
     resp = http.post("/api/v1/notes", json={"text": "First line\nmore"}, headers=bearer())
     assert (resp.status_code, resp.json()) == (201, {"id": "note:abc", "chunks": 1})
-    assert calls == [("do_remember", "Sam uses WezTerm.", ["setup"]), ("do_note", "First line", "First line\nmore", [])]
+    assert calls == [("do_remember", "Sam uses WezTerm.", ["setup"], None), ("do_note", "First line", "First line\nmore", [])]
+
+
+def test_a_memory_can_replace_one_it_corrects(http, calls):
+    resp = http.post("/api/v1/memories", json={"fact": "Sam uses Ghostty.", "replaces": MEMORY}, headers=bearer())
+    assert resp.status_code == 201
+    assert calls == [("do_remember", "Sam uses Ghostty.", [], MEMORY)]
+
+
+@pytest.mark.parametrize("replaces", ["note:abc", "memory:XYZ", 7, ""])
+def test_replaces_takes_only_a_memory_id(http, calls, replaces):
+    resp = http.post("/api/v1/memories", json={"fact": "Sam uses Ghostty.", "replaces": replaces}, headers=bearer())
+    assert resp.status_code == 400 and calls == []
+
+
+def test_a_memory_row_says_what_it_replaced():
+    row = {"source": "memory:ffffffffffff", "text": "Sam uses WezTerm.", "tags": ["memory"], "created_at": WHEN, "replaces": MEMORY}
+    assert api.memory_json(row)["replaces"] == MEMORY
+    assert "replaces" not in api.memory_json({**row, "replaces": None})
 
 
 @pytest.mark.parametrize("kwargs, status", [

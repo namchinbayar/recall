@@ -363,6 +363,7 @@ function memoryRow(memory, after) {
 		el("p", {}, memory.text),
 		retired ? el("p", { class: "small muted" },
 			[`Retired ${day(retired.at)}`.trim(), retired.why].filter(Boolean).join(": ")) : null,
+		!retired && memory.replaces ? el("p", { class: "small muted" }, "Corrects an earlier memory, kept under Retired") : null,
 		tags.length ? el("div", { class: "tags" }, tags.map((tag) => el("span", {}, tag))) : null,
 		el("div", { class: "row-actions" }, retired
 			? el("button", { class: "button quiet", type: "button", onclick: () => restore(memory, after) }, "Restore")

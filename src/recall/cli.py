@@ -540,6 +540,23 @@ def rm(source: Annotated[str, typer.Argument(help="Exact source id from `recall 
     typer.echo(f"removed {n} chunk(s)")
 
 
+@app.command()
+def remember(
+    fact: Annotated[str, typer.Argument(help="One standalone sentence.")],
+    tag: Annotated[list[str] | None, typer.Option("--tag", "-t", help="Topic tag; repeat for more.")] = None,
+    replaces: Annotated[str | None, typer.Option("--replaces", help="A memory this fact corrects: memory:xxxxxxxxxxxx.")] = None,
+) -> None:
+    """Store one durable fact; with --replaces, retire the memory it corrects."""
+    from .agent import memory
+
+    try:
+        source = memory.remember(config.load(), fact, tag, replaces=replaces)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    typer.echo(f"stored as {source}" + (f"; retired {replaces} (`recall learned --restore {replaces}` brings it back)"
+                                         if replaces else ""))
+
+
 def main() -> None:
     try:
         app()

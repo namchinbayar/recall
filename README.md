@@ -760,6 +760,14 @@ its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `lis
 with the `recall chat` agent. The vault is not reachable: search excludes it
 and no tool touches it.
 
+`remember` takes an optional `replaces` (a `memory:` id) for corrections: the new fact
+is stored, and the memory it corrects is retired the way `recall learn` retires one,
+out of search but kept, so `recall learned --retired` lists it and `--restore` brings
+it back. Only memories can be replaced, not notes or saved pages. Retiring can be
+undone, so it needs only `recall:write`, and agent keys may use it; `forget` still
+needs `recall:forget`. `recall remember "..." --replaces memory:...` does the same
+from a terminal.
+
 `remember` and `save_note` refuse text that looks like it holds a secret (the same
 patterns folder sync uses), here, online and in the app, and say which kind and on
 which line; such things belong in the vault. `recall add` does not check: a page or
@@ -853,7 +861,7 @@ token, checked exactly as for MCP, and each route needs its permission.
 | `GET /search?q=&limit=&tags=&events=1&full=1` | read | hits with kind, score, date and an excerpt |
 | `POST /search` `{q, limit, tags, events, full}` | read | the same search; the question stays out of request logs |
 | `GET /memories?limit=&learned=1` | read | recent memories |
-| `POST /memories` `{fact, tags}` | write | stores one fact |
+| `POST /memories` `{fact, tags, replaces}` | write | stores one fact; `replaces` (a memory id, optional) retires the memory it corrects |
 | `DELETE /memories/{id}` | forget | deletes one memory |
 | `GET /retired`, `POST /retired/{id}/restore` | read, write | memories a newer fact replaced; put one back |
 | `POST /notes` `{text, title, tags}` | write | saves a note |
