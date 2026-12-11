@@ -6,6 +6,12 @@ from recall import search
 from recall.config import Settings
 from recall.search import Hit
 
+
+@pytest.fixture(autouse=True)
+def no_feedback(monkeypatch):
+    """Searches here read no feedback scores unless a test gives some."""
+    monkeypatch.setattr(search.feedback_mod, "scores", lambda settings, sources, now=None: {})
+
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
 SETTINGS = Settings(mongodb_uri="mongodb://x", voyage_api_key="k")
 

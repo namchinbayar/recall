@@ -56,6 +56,16 @@ def open_items(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["open_items"]
 
 
+def feedback(settings: Settings) -> Collection:
+    """Every judgement an assistant gave on a search hit: helped or misled (feedback.py)."""
+    return client(settings)[settings.db_name]["feedback"]
+
+
+def source_scores(settings: Settings) -> Collection:
+    """One running feedback value per source, which search adds a little of to its score."""
+    return client(settings)[settings.db_name]["source_scores"]
+
+
 def state(settings: Settings) -> Collection:
     """Small bookkeeping documents for `recall learn`: one per conversation, the profile, the import mark."""
     return client(settings)[settings.db_name]["learn_state"]
@@ -123,6 +133,7 @@ def ensure_indexes(settings: Settings) -> str:
     new = missing_plain_indexes(coll)
     for keys, options in PLAIN_INDEXES:
         coll.create_index(keys, **options)
+    source_scores(settings).create_index([("source", 1)], unique=True)     # search reads it by source
     status = [f"created plain index '{name}'" for name in new]
     kept = len(PLAIN_INDEXES) - len(new)
     if kept:
