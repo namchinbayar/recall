@@ -45,7 +45,7 @@ from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import api, db, mail, mcp_server, serve
@@ -232,18 +232,18 @@ def owner_only(fn: Callable[..., str], scope: str) -> bool:
     return scope == mcp_server.FORGET_SCOPE or fn.__name__.startswith("vault_")
 
 
-def guarded(fn: Callable[..., str], scope: str) -> Callable[..., str]:
-    """The same tool, refused unless the caller's sign-in carries `scope` (and, for the
-    owner-only tools, is the owner rather than an agent key)."""
+def guarded(fn: Callable[..., str], scope: str, error: type[Exception] = ToolError) -> Callable[..., str]:
+    """The same tool (or prompt, or resource), refused unless the caller's sign-in carries
+    `scope` (and, for the owner-only tools, is the owner rather than an agent key)."""
     people_only = owner_only(fn, scope)
 
     @functools.wraps(fn)
     def inner(*args, **kwargs):
         access = get_access_token()
         if access is None or scope not in access.scopes:
-            raise ToolError(f"this sign-in does not include the {scope} permission")
+            raise error(f"this sign-in does not include the {scope} permission")
         if people_only and is_agent(access):
-            raise ToolError("this tool is only for the owner's own sign-in, not an agent key")
+            raise error("this tool is only for the owner's own sign-in, not an agent key")
         return fn(*args, **kwargs)
     return inner
 
@@ -254,8 +254,8 @@ def bearer(request: Request) -> str:
 
 
 def build(settings: OnlineSettings, verifier: object | None = None) -> MCPServer:
-    """The online server: every tool that has an online permission, each behind it,
-    and the web API (api.py) behind the same token check."""
+    """The online server: every tool that has an online permission, and every prompt and
+    resource, each behind it, and the web API (api.py) behind the same token check."""
     verifier = verifier or JwtVerifier(settings)
     server = MCPServer(
         "recall", instructions=mcp_server.ONLINE_INSTRUCTIONS,
@@ -268,6 +268,10 @@ def build(settings: OnlineSettings, verifier: object | None = None) -> MCPServer
     for fn, scope, options in mcp_server.TOOLS:
         if scope is not None:
             server.tool(**options)(guarded(fn, scope))
+    for fn, scope, options in mcp_server.PROMPTS:
+        server.prompt(**options)(guarded(fn, scope))
+    for fn, scope, options in mcp_server.RESOURCES:
+        server.resource(**options)(guarded(fn, scope, ResourceError))
 
     @server.custom_route("/serve", methods=["POST"])
     async def serve_route(request: Request) -> JSONResponse:

@@ -6,7 +6,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from mcp.server.auth.provider import AccessToken
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.testclient import TestClient
 
@@ -293,3 +293,28 @@ def test_serve_needs_a_key_and_passes_only_the_allowed_ops(agent_http, monkeypat
     assert agent_http.post("/serve", content=b"[1]", headers=key).status_code == 400
     assert agent_http.post("/serve", json={"op": "turn", "message": "m"}, headers=key).status_code == 200
     assert agent_http.post("/serve", json=body, headers={"Authorization": f"Bearer {token()}"}).status_code == 200
+
+
+# ----- prompts and resources ------------------------------------------------------
+
+def test_every_prompt_and_resource_is_offered_online_behind_read(monkeypatch):
+    server = online.build(online.load_settings(ENV), verifier(online.load_settings(ENV)))
+    assert {p.name for p in server._prompt_manager.list_prompts()} == {"setup_memory", "catch_up", "what_do_you_know"}
+    assert [str(r.uri) for r in server._resource_manager.list_resources()] == ["recall://profile"]
+    assert [t.uri_template for t in server._resource_manager.list_templates()] == ["memory://{id}"]
+    assert all(scope == mcp_server.READ_SCOPE for _, scope, _ in mcp_server.PROMPTS + mcp_server.RESOURCES)
+    write_only = AccessToken(token="t", client_id="c", scopes=[mcp_server.WRITE_SCOPE], subject=ME)
+    monkeypatch.setattr(online, "get_access_token", lambda: write_only)
+    with pytest.raises(ToolError, match="recall:read"):
+        online.guarded(mcp_server.setup_memory, mcp_server.READ_SCOPE)()
+    with pytest.raises(ResourceError, match="recall:read"):
+        online.guarded(mcp_server.profile_resource, mcp_server.READ_SCOPE, ResourceError)()
+    monkeypatch.setattr(online, "get_access_token", lambda: None)
+    with pytest.raises(ResourceError):
+        online.guarded(mcp_server.memory_resource, mcp_server.READ_SCOPE, ResourceError)(id="0123456789ab")
+
+
+def test_an_agent_key_can_use_the_prompts(monkeypatch):
+    access = online.agent_for(AGENT_KEY, online.load_settings(AGENT_ENV))
+    monkeypatch.setattr(online, "get_access_token", lambda: access)
+    assert "## Memory (recall)" in online.guarded(mcp_server.setup_memory, mcp_server.READ_SCOPE)(host="codex")

@@ -760,6 +760,21 @@ its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `lis
 with the `recall chat` agent. The vault is not reachable: search excludes it
 and no tool touches it.
 
+Besides tools it offers three prompts, which clients show as commands (in Claude Code,
+`/mcp__recall__setup_memory`):
+
+- `setup_memory(host)`, for `claude-code`, `claude-ai`, `cursor` or `codex`: standing rules
+  that tell an assistant when to read and save recall, and which file they go in. The model
+  writes them there, or shows them to paste. For Claude Code it also points to the hooks below,
+  which do the same without relying on the model.
+- `catch_up(days)`: the profile and recent sessions, with a request to say where things stand.
+- `what_do_you_know(topic)`: search results on one topic, with a request to summarize them.
+
+and two resources, so a client can attach something by address: `memory://<id>` (a memory
+by its id without the `memory:` prefix, live or retired, with what it replaced or what
+replaced it) and `recall://profile`. Online, prompts and resources need `recall:read`, as
+the read tools do.
+
 `remember` takes an optional `replaces` (a `memory:` id) for corrections: the new fact
 is stored, and the memory it corrects is retired the way `recall learn` retires one,
 out of search but kept, so `recall learned --retired` lists it and `--restore` brings

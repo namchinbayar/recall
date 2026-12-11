@@ -77,6 +77,16 @@ def recent(settings: Settings, limit: int = 20) -> list[dict]:
     return list(cur)
 
 
+_ONE = {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "replaces": 1, "learned.replaces": 1, "retired": 1}
+
+
+def get(settings: Settings, source: str) -> dict | None:
+    """One memory by id, stored or retired (a retired one carries its `retired` stamp)."""
+    if not MEMORY_ID.match(source):
+        return None
+    return db.chunks(settings).find_one({"source": source}, _ONE) or db.retired(settings).find_one({"source": source}, _ONE)
+
+
 def replaced(row: dict) -> str | None:
     """The memory a stored one replaced, whether an assistant said so or `recall learn` did."""
     return row.get("replaces") or (row.get("learned") or {}).get("replaces") or None
