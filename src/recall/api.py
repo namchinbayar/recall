@@ -157,6 +157,8 @@ def memory_json(row: dict) -> dict:
         "id": row["source"], "text": row["text"], "kind": kind_of(row["source"], tags),
         "tags": [t for t in tags if t != "memory"], "at": _when(row.get("created_at")),
     }
+    if old := memory.replaced(row):
+        out["replaces"] = old
     if stamp := row.get("retired"):
         out["retired"] = {"at": _when(stamp.get("at")), "why": stamp.get("why") or "", "by": stamp.get("by")}
     return out
@@ -185,13 +187,15 @@ def do_memories(limit: int, learned_only: bool) -> dict:
     if not learned_only:
         return {"memories": [memory_json(r) for r in memory.recent(settings, limit)]}
     rows = (db.chunks(settings)
-            .find({"tags": {"$all": ["memory", "learned"]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1})
+            .find({"tags": {"$all": ["memory", "learned"]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+                                                                 "replaces": 1, "learned.replaces": 1})
             .sort("created_at", -1).limit(limit))
     return {"memories": [memory_json(r) for r in rows]}
 
 
-def do_remember(fact: str, tags: list[str]) -> dict:
-    return {"id": memory.remember(mcp_server._settings(), fact, tags or None)}
+def do_remember(fact: str, tags: list[str], replaces: str | None = None) -> dict:
+    out = {"id": memory.remember(mcp_server._settings(), fact, tags or None, replaces=replaces)}
+    return {**out, "replaced": replaces} if replaces else out
 
 
 def do_forget(source: str) -> dict:
@@ -393,7 +397,10 @@ def register(server, verifier) -> None:
     @route("/memories", "POST", WRITE, status=201)
     async def remember(request: Request) -> dict:
         body = await _body(request)
-        return await run(do_remember, _text(body, "fact", MAX_FACT), _tags(body.get("tags")))
+        replaces = body.get("replaces")
+        if replaces is not None and not (isinstance(replaces, str) and _MEMORY_ID.match(replaces)):
+            raise Refused(400, "replaces must be a memory id, memory:xxxxxxxxxxxx")
+        return await run(do_remember, _text(body, "fact", MAX_FACT), _tags(body.get("tags")), replaces)
 
     @route("/memories/{id}", "DELETE", FORGET)
     async def forget(request: Request) -> dict:

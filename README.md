@@ -760,6 +760,29 @@ its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `lis
 with the `recall chat` agent. The vault is not reachable: search excludes it
 and no tool touches it.
 
+Besides tools it offers three prompts, which clients show as commands (in Claude Code,
+`/mcp__recall__setup_memory`):
+
+- `setup_memory(host)`, for `claude-code`, `claude-ai`, `cursor` or `codex`: standing rules
+  that tell an assistant when to read and save recall, and which file they go in. The model
+  writes them there, or shows them to paste. For Claude Code it also points to the hooks below,
+  which do the same without relying on the model.
+- `catch_up(days)`: the profile and recent sessions, with a request to say where things stand.
+- `what_do_you_know(topic)`: search results on one topic, with a request to summarize them.
+
+and two resources, so a client can attach something by address: `memory://<id>` (a memory
+by its id without the `memory:` prefix, live or retired, with what it replaced or what
+replaced it) and `recall://profile`. Online, prompts and resources need `recall:read`, as
+the read tools do.
+
+`remember` takes an optional `replaces` (a `memory:` id) for corrections: the new fact
+is stored, and the memory it corrects is retired the way `recall learn` retires one,
+out of search but kept, so `recall learned --retired` lists it and `--restore` brings
+it back. Only memories can be replaced, not notes or saved pages. Retiring can be
+undone, so it needs only `recall:write`, and agent keys may use it; `forget` still
+needs `recall:forget`. `recall remember "..." --replaces memory:...` does the same
+from a terminal.
+
 `remember` and `save_note` refuse text that looks like it holds a secret (the same
 patterns folder sync uses), here, online and in the app, and say which kind and on
 which line; such things belong in the vault. `recall add` does not check: a page or
@@ -853,7 +876,7 @@ token, checked exactly as for MCP, and each route needs its permission.
 | `GET /search?q=&limit=&tags=&events=1&full=1` | read | hits with kind, score, date and an excerpt |
 | `POST /search` `{q, limit, tags, events, full}` | read | the same search; the question stays out of request logs |
 | `GET /memories?limit=&learned=1` | read | recent memories |
-| `POST /memories` `{fact, tags}` | write | stores one fact |
+| `POST /memories` `{fact, tags, replaces}` | write | stores one fact; `replaces` (a memory id, optional) retires the memory it corrects |
 | `DELETE /memories/{id}` | forget | deletes one memory |
 | `GET /retired`, `POST /retired/{id}/restore` | read, write | memories a newer fact replaced; put one back |
 | `POST /notes` `{text, title, tags}` | write | saves a note |

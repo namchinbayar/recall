@@ -50,20 +50,22 @@ TOOLS: list[dict] = [
             "Store one durable fact about the user or their world so future conversations can "
             "find it. Use for preferences, decisions, facts about their setup or life, and "
             "corrections. One fact per call, phrased as a standalone sentence. Do not store "
-            "transient chit-chat or anything already in the knowledge base."
+            "transient chit-chat or anything already in the knowledge base. When the fact corrects "
+            "a stored memory, give that memory's id in replaces: the old one is retired, not deleted."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "fact": {"type": "string", "description": personal("A standalone sentence, e.g. '{Owner} runs niri on CachyOS and prefers Chrome Beta.'")},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional topic tags."},
+                "replaces": {"type": "string", "description": "Id of the memory this fact corrects, memory:xxxxxxxxxxxx."},
             },
             "required": ["fact"],
         },
     },
     {
         "name": "forget",
-        "description": "Delete a memory by its source id (memory:xxxx), e.g. when the user says a stored fact is wrong.",
+        "description": "Delete a memory by its source id (memory:xxxx) when it should not be kept at all. To correct a fact, call remember with replaces instead.",
         "input_schema": {
             "type": "object",
             "properties": {"source": {"type": "string"}},
@@ -201,8 +203,9 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
             return _fmt_hits(hits, args["query"], args.get("max_chars")), False
 
         if name == "remember":
-            source = memory.remember(settings, args["fact"], args.get("tags"))
-            return f"stored as {source}", False
+            replaces = args.get("replaces") or None
+            source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces)
+            return f"stored as {source}" + (f"; retired {replaces}, which it replaces" if replaces else ""), False
 
         if name == "forget":
             n = memory.forget(settings, args["source"])
@@ -212,7 +215,10 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
             rows = memory.recent(settings, int(args.get("limit") or 20))
             if not rows:
                 return "no memories stored", False
-            return "\n".join(f"{r['source']}  {r['created_at']:%Y-%m-%d}  {r['text']}" for r in rows), False
+            return "\n".join(
+                f"{r['source']}  {r['created_at']:%Y-%m-%d}  {r['text']}"
+                + (f"  (replaces {old})" if (old := memory.replaced(r)) else "")
+                for r in rows), False
 
         if name == "list_sources":
             rows = ingest.list_sources(settings)

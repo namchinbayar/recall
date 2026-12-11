@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -9,22 +10,37 @@ from .. import db, embed
 from ..config import Settings
 
 MEMORY_TAG = "memory"
+MEMORY_ID = re.compile(r"^memory:[0-9a-f]{12}$")
+REPLACED = "replaced by a newer fact"     # the same words `recall learn` writes when it retires one
 
 
 def remember(
     settings: Settings, fact: str, tags: list[str] | None = None, *,
     vector: list[float] | None = None, created_at: datetime | None = None, extra: dict | None = None,
+    replaces: str | None = None,
 ) -> str:
     """Store one fact as a single chunk. Returns the source id. A fact that looks like it
     holds a secret is refused (ValueError), as sync refuses such a file.
     `vector` saves a second embedding when the caller already has one; `created_at` is
-    when the fact was said, for facts learned later; `extra` adds fields to the chunk."""
+    when the fact was said, for facts learned later; `extra` adds fields to the chunk.
+
+    `replaces` names a stored memory this fact corrects: the new fact is stored first, then the
+    old one is retired (not deleted), so `restore` can bring it back. The retirement names the
+    new fact as what replaced it, as `recall learn` does. An id that is not a stored memory is
+    refused before anything is written."""
     from .. import sync
 
     fact = fact.strip()
     if not fact:
         raise ValueError("empty fact")
     sync.refuse_secret(fact)
+    if replaces is not None:
+        replaces = replaces.strip()
+        if not MEMORY_ID.match(replaces):
+            raise ValueError("replaces takes a memory id, memory:xxxxxxxxxxxx; notes and saved pages cannot be replaced")
+        if db.chunks(settings).find_one({"source": replaces}, {"_id": 1}) is None:
+            raise ValueError(f"{replaces} is not a stored memory (it may already be retired or forgotten)")
+        extra = {**(extra or {}), "replaces": replaces}
     source = f"memory:{uuid.uuid4().hex[:12]}"
     if vector is None:
         vector = embed.embed_documents(settings, [fact])[0]
@@ -39,6 +55,8 @@ def remember(
         "created_at": created_at or datetime.now(timezone.utc),
         **(extra or {}),
     })
+    if replaces is not None:
+        retire(settings, replaces, REPLACED, by=source)
     return source
 
 
@@ -51,11 +69,27 @@ def forget(settings: Settings, source: str) -> int:
 def recent(settings: Settings, limit: int = 20) -> list[dict]:
     cur = (
         db.chunks(settings)
-        .find({"tags": MEMORY_TAG}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1})
+        .find({"tags": MEMORY_TAG}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+                                     "replaces": 1, "learned.replaces": 1})
         .sort("created_at", -1)
         .limit(limit)
     )
     return list(cur)
+
+
+_ONE = {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "replaces": 1, "learned.replaces": 1, "retired": 1}
+
+
+def get(settings: Settings, source: str) -> dict | None:
+    """One memory by id, stored or retired (a retired one carries its `retired` stamp)."""
+    if not MEMORY_ID.match(source):
+        return None
+    return db.chunks(settings).find_one({"source": source}, _ONE) or db.retired(settings).find_one({"source": source}, _ONE)
+
+
+def replaced(row: dict) -> str | None:
+    """The memory a stored one replaced, whether an assistant said so or `recall learn` did."""
+    return row.get("replaces") or (row.get("learned") or {}).get("replaces") or None
 
 
 def retire(settings: Settings, source: str, why: str, by: str | None = None, session: str | None = None) -> int:

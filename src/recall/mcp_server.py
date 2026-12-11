@@ -17,7 +17,7 @@ from functools import cache
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -31,6 +31,8 @@ machine metrics, shared by all their assistants. When you do not already know th
 profile once at the start; call catch_up to see what they and their other assistants worked \
 on lately and what was left open. When they say they did something that is on that list, or \
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
+When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
+and the old memory's id in replaces; use forget only for something that should not be kept at all. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
@@ -41,7 +43,7 @@ Encrypted vault entries are not reachable here; for those, tell them to run \
 ONLINE_INSTRUCTIONS = INSTRUCTIONS.replace(
     """Encrypted vault entries are not reachable here; for those, tell them to run \
 `recall vault get "<words>"` in a terminal.""",
-    """His encrypted vault (IDs, documents, account details) is reachable only through the \
+    """Their encrypted vault (IDs, documents, account details) is reachable only through the \
 vault_* tools, never through search: vault_list shows what is there, vault_get decrypts one \
 entry, vault_save stores a new one. Open a vault entry only when they ask for that information, \
 and quote from it only what the task needs.""",
@@ -62,6 +64,10 @@ READ_SCOPE, WRITE_SCOPE, FORGET_SCOPE = "recall:read", "recall:write", "recall:f
 # Every tool as (function, online permission, registration options). online.py registers the
 # same functions on its own server; a tool whose permission is None is never offered online.
 TOOLS: list[tuple[Callable[..., str], str | None, dict]] = []
+# Prompts and resources the same way: (function, online permission, registration options).
+# Each reads only (recall:read); online.py puts the same permission check in front of them.
+PROMPTS: list[tuple[Callable[..., str], str, dict]] = []
+RESOURCES: list[tuple[Callable[..., str], str, dict]] = []
 
 
 def tool(scope: str | None, online_only: bool = False, **options):
@@ -199,14 +205,19 @@ def reopen_open_item(item: Annotated[str, Field(description="The id of a closed 
 def remember(
     fact: Annotated[str, Field(description=config.personal("One standalone sentence, e.g. '{Owner} runs niri on CachyOS.'"))],
     tags: Annotated[list[str] | None, Field(description="Optional topic tags.")] = None,
+    replaces: Annotated[str | None, Field(description=(
+        "Id of a stored memory this fact corrects, memory:xxxxxxxxxxxx. That memory is retired "
+        "(kept, but out of search) and can be restored."))] = None,
 ) -> str:
-    """Store one durable fact (a preference, decision, correction, or fact about their setup)."""
-    return _run("remember", {"fact": fact, "tags": tags})
+    """Store one durable fact (a preference, decision, correction, or fact about their setup).
+    To correct a stored memory, pass its id in replaces rather than forgetting it."""
+    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces})
 
 
 @tool(FORGET_SCOPE, title="Forget a memory", annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def forget(source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")]) -> str:
-    """Delete one memory by id, e.g. when a stored fact is wrong. Only memory:* ids."""
+    """Delete one memory by id, for something that should not be kept at all. Only memory:* ids.
+    To correct a fact, call remember with replaces instead: that keeps the old one restorable."""
     return _run("forget", {"source": source})
 
 
@@ -322,6 +333,115 @@ def record_metric(
 ) -> str:
     """Record a measurement they state, e.g. 'slept 7 hours' -> sleep_hours=7."""
     return _run("record_metric", {"name": name, "value": value, "note": note, "at": at})
+
+
+# ----- prompts and resources -------------------------------------------------
+# Prompts show up in clients as commands (in Claude Code: /mcp__recall__setup_memory). Resources let
+# a client attach a memory or the profile by address, without a tool call.
+
+HOSTS = {
+    "claude-code": ("~/.claude/CLAUDE.md (every project) or CLAUDE.md in one project",
+                    "For Claude Code the hooks in contrib/claude-hook/ do this better: they bring the profile "
+                    "and relevant memories into every prompt and save what each session decided, without the "
+                    "model having to remember to call recall. Install them as well if they are not set up."),
+    "claude-ai": ("claude.ai's personal preferences (Settings, then Profile), or a Project's instructions", ""),
+    "cursor": (".cursor/rules/recall.mdc with `alwaysApply: true` in its front matter, or the global User Rules", ""),
+    "codex": ("~/.codex/AGENTS.md (every project) or AGENTS.md in one project", ""),
+}
+
+RULES = """\
+## Memory (recall)
+recall is my personal knowledge base and memory, shared by all my assistants. Use its tools:
+- At the start of a session, if you do not already know me, call `profile` once. When the work \
+continues something, call `catch_up` to see what my other assistants did lately and left open.
+- Before answering about my setup, projects, past decisions or anything I saved, call `search`. \
+Time words in the query ("yesterday", "last week") limit it to that window.
+- When I state a lasting fact, preference or decision, call `remember` with one standalone sentence.
+- When a stored memory turns out to be wrong or out of date, call `remember` with the corrected fact \
+and the old memory's id in `replaces`. Use `forget` only for something that should not be kept at all.
+- When I say something on the open list is done or no longer matters, close it with \
+`open_items` and `close_open_item`.
+- Save pages or notes I ask to keep with `save_note` (or `save_url_or_file` where it is offered).
+- Never put passwords, keys or tokens in recall: `remember` refuses them, and they belong in the vault."""
+
+
+def prompt(scope: str = READ_SCOPE, **options):
+    def register(fn):
+        PROMPTS.append((fn, scope, options))
+        return mcp.prompt(**options)(fn)
+    return register
+
+
+def resource(uri: str, scope: str = READ_SCOPE, **options):
+    def register(fn):
+        RESOURCES.append((fn, scope, {"uri": uri, **options}))
+        return mcp.resource(uri, **options)(fn)
+    return register
+
+
+@prompt(title="Set up recall memory")
+def setup_memory(
+    host: Annotated[Literal["claude-code", "claude-ai", "cursor", "codex"], Field(
+        description="Where the rules go: claude-code, claude-ai, cursor or codex.")] = "claude-code",
+) -> str:
+    """Standing rules that tell an assistant when to read and save recall memory, and where they go."""
+    where, note = HOSTS[host]
+    steps = (f"Add the memory rules below to {where}. Keep everything already there; if a section "
+             f"\"## Memory (recall)\" exists, replace only that section. If you cannot write that file "
+             f"yourself, show me the rules and say where to paste them.")
+    return "\n\n".join(part for part in (steps, note, RULES) if part)
+
+
+@prompt(name="catch_up", title="Catch up")
+def catch_up_prompt(
+    days: Annotated[int, Field(ge=1, le=60, description="How far back to look.")] = 7,
+) -> str:
+    """Start a session where the last ones stopped: the profile and recent sessions, with what is still open."""
+    from . import serve
+
+    text = serve.catch_up(_settings(), days, with_profile=True)
+    return (f"Here is what recall has on me and on my assistants' last {days} days of work. Read it, then tell me "
+            f"in a few lines where things stand and what is still open, most pressing first.\n\n{text}")
+
+
+@prompt(title="What do you know about")
+def what_do_you_know(
+    topic: Annotated[str, Field(description="A person, project, tool or question.")],
+) -> str:
+    """Everything recall has on one topic, summarized."""
+    found = _run("search_knowledge", {"query": topic, "limit": 8, "max_chars": EXCERPT_CHARS})
+    return (f"Summarize what recall knows about \"{topic}\" from the search results below. Say which parts "
+            f"come from memories and which from saved notes or pages, give dates where they matter, and point "
+            f"out anything that looks out of date or contradictory.\n\n{found}")
+
+
+@resource("memory://{id}", name="memory", title="One memory", mime_type="text/plain",
+          description="A memory by its id without the memory: prefix, e.g. memory://0123456789ab.")
+def memory_resource(id: str) -> str:
+    from .agent import memory
+
+    source = f"memory:{id}"
+    if not memory.MEMORY_ID.match(source):
+        raise ResourceError("a memory's address looks like memory://0123456789ab")
+    row = memory.get(_settings(), source)
+    if row is None:
+        raise ResourceError(f"no memory {source}")
+    tags = [t for t in row.get("tags") or [] if t != memory.MEMORY_TAG]
+    head = f"{source}  stored {row['created_at']:%Y-%m-%d}" + (f"  tags: {', '.join(tags)}" if tags else "")
+    lines = [head, "", row["text"]]
+    if old := memory.replaced(row):
+        lines += ["", f"It replaced {old}."]
+    if stamp := row.get("retired"):
+        by = f", replaced by {stamp['by']}" if stamp.get("by") else ""
+        lines += ["", f"Retired {stamp['at']:%Y-%m-%d}: {stamp.get('why') or 'no reason given'}{by}. "
+                      f"It is out of search; `recall learned --restore {source}` brings it back."]
+    return "\n".join(lines)
+
+
+@resource("recall://profile", name="profile", title="Who the user is", mime_type="text/plain",
+          description="The standing profile recall keeps for all the user's assistants.")
+def profile_resource() -> str:
+    return profile()
 
 
 def main() -> None:

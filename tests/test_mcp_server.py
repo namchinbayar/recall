@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -156,3 +157,90 @@ async def test_open_items_are_listed_with_ids_and_closed_only_by_a_real_id(monke
         assert missing.is_error and "no session note" in missing.content[0].text
         bad = await client.call_tool("reopen_open_item", {"item": "memory:0123456789ab"})
         assert bad.is_error and "open:0123456789ab" in bad.content[0].text
+
+
+@pytest.mark.anyio
+async def test_remember_passes_replaces_through(calls):
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        await client.call_tool("remember", {"fact": "Sam uses WezTerm."})
+        await client.call_tool("remember", {"fact": "Sam uses Ghostty.", "replaces": "memory:0123456789ab"})
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert calls == [("remember", {"fact": "Sam uses WezTerm."}),
+                     ("remember", {"fact": "Sam uses Ghostty.", "replaces": "memory:0123456789ab"})]
+    assert "replaces" in tools["remember"].input_schema["properties"]
+
+
+# ----- prompts and resources ------------------------------------------------------
+
+@pytest.mark.anyio
+async def test_prompts_and_resources_are_listed():
+    async with Client(mcp_server.mcp) as client:
+        prompts = {p.name for p in (await client.list_prompts()).prompts}
+        static = {str(r.uri) for r in (await client.list_resources()).resources}
+        templates = {t.uri_template for t in (await client.list_resource_templates()).resource_templates}
+    assert prompts == {"setup_memory", "catch_up", "what_do_you_know"}
+    assert static == {"recall://profile"} and templates == {"memory://{id}"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("host, where", [
+    ("claude-code", "CLAUDE.md"), ("claude-ai", "personal preferences"), ("cursor", ".cursor/rules/recall.mdc"),
+    ("codex", "AGENTS.md"),
+])
+async def test_setup_memory_says_where_the_rules_go(host, where):
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        text = (await client.get_prompt("setup_memory", {"host": host})).messages[0].content.text
+    assert where in text and mcp_server.RULES in text
+    assert ("contrib/claude-hook/" in text) == (host == "claude-code")
+
+
+def test_the_rules_name_only_tools_that_exist_and_teach_replaces():
+    named = set(re.findall(r"`(\w+)`", mcp_server.RULES)) - {"replaces"}
+    assert named <= {fn.__name__ for fn, _, _ in mcp_server.TOOLS}
+    assert "`replaces`" in mcp_server.RULES
+
+
+@pytest.mark.anyio
+async def test_catch_up_and_what_do_you_know_bring_the_material_along(calls, monkeypatch):
+    monkeypatch.setattr("recall.serve.catch_up", lambda settings, days, with_profile: f"NOTES {days}")
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        caught = (await client.get_prompt("catch_up", {"days": "3"})).messages[0].content.text
+        known = (await client.get_prompt("what_do_you_know", {"topic": "niri"})).messages[0].content.text
+    assert caught.endswith("NOTES 3") and "still open" in caught
+    assert '"niri"' in known and known.endswith("ok search_knowledge")
+    assert calls == [("search_knowledge", {"query": "niri", "limit": 8, "max_chars": 700})]
+
+
+WHEN = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def memories(monkeypatch):
+    rows = {
+        "memory:0123456789ab": {"source": "memory:0123456789ab", "text": "Sam uses WezTerm.", "created_at": WHEN,
+                                "tags": ["memory", "setup"], "replaces": "memory:aaaaaaaaaaaa"},
+        "memory:aaaaaaaaaaaa": {"source": "memory:aaaaaaaaaaaa", "text": "Sam uses Alacritty.", "created_at": WHEN,
+                                "tags": ["memory"], "retired": {"at": WHEN, "why": "replaced by a newer fact",
+                                                                "by": "memory:0123456789ab"}},
+    }
+    monkeypatch.setattr(mcp_server, "_settings", lambda: "SETTINGS")
+    monkeypatch.setattr("recall.agent.memory.get", lambda settings, source: rows.get(source))
+
+
+@pytest.mark.anyio
+async def test_a_memory_resource_shows_the_fact_and_what_replaced_what(memories):
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        live = (await client.read_resource("memory://0123456789ab")).contents[0].text
+        old = (await client.read_resource("memory://aaaaaaaaaaaa")).contents[0].text
+    assert live.startswith("memory:0123456789ab  stored 2026-12-01  tags: setup") and "Sam uses WezTerm." in live
+    assert "It replaced memory:aaaaaaaaaaaa." in live and "Retired" not in live
+    assert "Retired 2026-12-01: replaced by a newer fact, replaced by memory:0123456789ab" in old
+    assert "--restore memory:aaaaaaaaaaaa" in old
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("uri", ["memory://ffffffffffff", "memory://not-an-id"])
+async def test_an_unknown_or_malformed_memory_is_an_error(memories, uri):
+    async with Client(mcp_server.mcp) as client:
+        with pytest.raises(Exception):
+            await client.read_resource(uri)
