@@ -205,7 +205,9 @@ def _rerank_refused(exc: OperationFailure, rerank_query: str | None) -> bool:
     return rerank_query is not None and "rerank" in str(exc.details or exc).lower()
 
 
-_said_refused = False
+# Set when the cluster first refuses $rerank: the rest of this process reranks through Voyage
+# without asking again, so a long-running service pays the refused round trip once, not per search.
+_refused = False
 
 
 def _hits(rows, reranked: bool) -> list[Hit]:
@@ -241,7 +243,7 @@ def candidates(
 
 def _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window,
               rerank_query=None) -> list[Hit]:
-    global _said_refused
+    global _refused
     fused, plain = _pipelines(settings, query, vector, n, tags, include_events, exclude_tags, window, rerank_query)
     reranked = rerank_query is not None
     try:
@@ -261,10 +263,10 @@ def _from_one(coll, settings, query, vector, n, tags, include_events, exclude_ta
     except OperationFailure as exc:
         if not _rerank_refused(exc, rerank_query):
             raise
-        if not _said_refused:       # once per process: a long-running service would say it on every search
-            print(f"recall: the cluster refused $rerank, reranking through Voyage instead: {exc.details or exc}",
-                  file=sys.stderr)
-            _said_refused = True
+        if not _refused:
+            print(f"recall: the cluster refused $rerank, reranking through Voyage instead "
+                  f"(until restarted): {exc.details or exc}", file=sys.stderr)
+            _refused = True
         return _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window, None)
 
 
@@ -412,7 +414,7 @@ def search(
     vector = embed.embed_query(settings, query)
     n = max(pool, limit) if pool else max(limit * 4, POOL_FLOOR)
     use_rerank = rerank and bool(settings.rerank_model)
-    native = use_rerank and settings.rerank_backend == "atlas"
+    native = use_rerank and settings.rerank_backend == "atlas" and not _refused
     found = candidates(settings, query, vector, n, tags, include_events, exclude_tags, window,
                        rerank_query=by_name(query) if native else None)
     ranked = rank(query, found, len(found), _reranker(settings, found) if use_rerank else None)

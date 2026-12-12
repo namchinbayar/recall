@@ -389,6 +389,7 @@ class _Coll:
 
 def _native(monkeypatch, coll):
     monkeypatch.setattr(search.db, "search_collections", lambda s: [coll])
+    monkeypatch.setattr(search, "_refused", False)
     monkeypatch.setattr(search.embed, "embed_query", lambda s, q: [0.0])
     monkeypatch.setattr(search, "RECENCY_WEIGHT", 0)
     voyage = []
@@ -407,13 +408,15 @@ def test_search_uses_the_clusters_scores_and_calls_no_reranker_from_here(monkeyp
 def test_a_refused_rerank_falls_back_to_voyage(monkeypatch, capsys):
     coll = _Coll(refuse=True)
     voyage = _native(monkeypatch, coll)
-    monkeypatch.setattr(search, "_said_refused", False)
+    monkeypatch.setattr(search, "_refused", False)
     out = search.search(SETTINGS, "q", limit=2)
     assert [(h.title, h.score) for h in out] == [("b", 0.7), ("a", 0.2)]
     assert voyage == ["q"] and _stages(coll.pipelines[-1])[0] == "$rankFusion"
     assert "refused $rerank" in capsys.readouterr().err
+    asked = len(coll.pipelines)
     search.search(SETTINGS, "q", limit=2)
     assert capsys.readouterr().err == ""            # said once, not on every search
+    assert len(coll.pipelines) == asked + 1 and "$rerank" not in str(coll.pipelines[-1])   # and not asked again
 
 
 def test_the_voyage_backend_keeps_the_old_call(monkeypatch):
