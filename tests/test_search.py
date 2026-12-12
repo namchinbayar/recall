@@ -201,7 +201,7 @@ def test_per_source_cap_keeps_best_first():
 def test_search_reads_the_time_out_of_the_query(monkeypatch):
     seen = {}
 
-    def fake_candidates(settings, query, vector, n, tags, events, exclude, window):
+    def fake_candidates(settings, query, vector, n, tags, events, exclude, window, rerank_query=None):
         seen.update(query=query, window=window)
         return [hit("x")]
 
@@ -335,3 +335,106 @@ def test_rank_gives_the_reranker_query_and_candidates_by_name(monkeypatch):
     monkeypatch.delenv("RECALL_OWNER")
     search.rank("what watch does the user wear", hits, 5, rerank, now=NOW)
     assert seen["query"] == "what watch does the user wear" and seen["docs"] == ["Notes on the user\nThe user's watch is an Ultra."]
+
+
+# ----- the cluster reranks: $rerank after $rankFusion ------------------------------------
+
+def _stages(pipeline):
+    return [next(iter(s)) for s in pipeline]
+
+
+def test_native_rerank_follows_rank_fusion_and_reads_title_and_text():
+    fused, plain = search._pipelines(SETTINGS, "q", [0.0], 60, None, False, None, None, rerank_query="what watch")
+    assert _stages(fused) == ["$rankFusion", "$limit", "$set", "$rerank", "$project"]
+    assert _stages(plain) == ["$vectorSearch", "$set", "$rerank", "$project"]
+    stage = fused[3]["$rerank"]
+    assert stage == {"query": {"text": "what watch"}, "path": search.RERANK_FIELD, "numDocsToRerank": 60, "model": "rerank-3"}
+    assert fused[-1]["$project"]["score"] == {"$meta": "score"} and search.RERANK_FIELD not in fused[-1]["$project"]
+    assert plain[-1]["$project"]["score"] == {"$meta": "score"}       # the rerank score, not the vector score
+    big = search._pipelines(SETTINGS, "q", [0.0], 5000, None, False, None, None, rerank_query="q")[0]
+    assert big[3]["$rerank"]["numDocsToRerank"] == search.MAX_NATIVE_RERANK
+
+
+def test_without_native_rerank_the_pipelines_are_as_before():
+    fused, plain = search._pipelines(SETTINGS, "q", [0.0], 60, None, False, None, None)
+    assert _stages(fused) == ["$rankFusion", "$limit", "$project"]
+    assert plain[-1]["$project"]["score"] == {"$meta": "vectorSearchScore"}
+
+
+def test_the_cluster_reads_the_user_by_name_only_when_an_owner_is_set(monkeypatch):
+    monkeypatch.delenv("RECALL_OWNER", raising=False)
+    plain_text = search.rerank_stages(SETTINGS, "q", 10)[0]["$set"][search.RERANK_FIELD]
+    assert "$concat" in plain_text
+    monkeypatch.setenv("RECALL_OWNER", "Ada")
+    named = search.rerank_stages(SETTINGS, "q", 10)[0]["$set"][search.RERANK_FIELD]
+    assert named["$let"]["vars"]["found"]["$regexFindAll"]["regex"] == search._THE_USER.pattern
+
+
+class _Coll:
+    """Answers the hybrid pipeline; refuses $rerank when told to."""
+
+    def __init__(self, refuse=False):
+        self.refuse, self.pipelines = refuse, []
+
+    def aggregate(self, pipeline):
+        self.pipelines.append(pipeline)
+        reranks = any("$rerank" in s for s in pipeline)
+        if reranks and self.refuse:
+            from pymongo.errors import OperationFailure
+            raise OperationFailure("Unrecognized pipeline stage name: '$rerank'")
+        scores = [0.40, 0.90] if reranks else [0.03, 0.02]
+        return [{"source": f"s:{t}", "title": t, "chunk_index": 0, "text": t, "tags": [], "score": sc,
+                 "created_at": NOW} for t, sc in zip(["a", "b"], scores)]
+
+
+def _native(monkeypatch, coll):
+    monkeypatch.setattr(search.db, "search_collections", lambda s: [coll])
+    monkeypatch.setattr(search.embed, "embed_query", lambda s, q: [0.0])
+    monkeypatch.setattr(search, "RECENCY_WEIGHT", 0)
+    voyage = []
+    monkeypatch.setattr(search.embed, "rerank", lambda s, q, docs: voyage.append(q) or [0.2, 0.7])
+    return voyage
+
+
+def test_search_uses_the_clusters_scores_and_calls_no_reranker_from_here(monkeypatch):
+    coll = _Coll()
+    voyage = _native(monkeypatch, coll)
+    out = search.search(SETTINGS, "q", limit=2)
+    assert [(h.title, h.score) for h in out] == [("b", 0.90), ("a", 0.40)]
+    assert voyage == [] and len(coll.pipelines) == 1
+
+
+def test_a_refused_rerank_falls_back_to_voyage(monkeypatch, capsys):
+    coll = _Coll(refuse=True)
+    voyage = _native(monkeypatch, coll)
+    monkeypatch.setattr(search, "_said_refused", False)
+    out = search.search(SETTINGS, "q", limit=2)
+    assert [(h.title, h.score) for h in out] == [("b", 0.7), ("a", 0.2)]
+    assert voyage == ["q"] and _stages(coll.pipelines[-1])[0] == "$rankFusion"
+    assert "refused $rerank" in capsys.readouterr().err
+    search.search(SETTINGS, "q", limit=2)
+    assert capsys.readouterr().err == ""            # said once, not on every search
+
+
+def test_the_voyage_backend_keeps_the_old_call(monkeypatch):
+    from dataclasses import replace
+
+    coll = _Coll()
+    voyage = _native(monkeypatch, coll)
+    out = search.search(replace(SETTINGS, rerank_backend="voyage"), "q", limit=2)
+    assert voyage == ["q"] and [h.title for h in out] == ["b", "a"]
+    assert not any("$rerank" in s for s in coll.pipelines[0])
+
+
+def test_rerank_backend_setting(monkeypatch):
+    from recall import config
+
+    monkeypatch.setenv("MONGODB_URI", "m")
+    monkeypatch.setenv("VOYAGE_API_KEY", "k")
+    monkeypatch.delenv("RECALL_RERANK_BACKEND", raising=False)
+    assert config.load().rerank_backend == "atlas"
+    monkeypatch.setenv("RECALL_RERANK_BACKEND", "Voyage")
+    assert config.load().rerank_backend == "voyage"
+    monkeypatch.setenv("RECALL_RERANK_BACKEND", "cohere")
+    with pytest.raises(SystemExit):
+        config.load()

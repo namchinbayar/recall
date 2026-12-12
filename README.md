@@ -572,6 +572,14 @@ by the main instance, so turn those off for the profile.
   the text index it falls back to vector search alone and says so on stderr;
   `RECALL_RERANK_MODEL=` (empty) turns reranking off. Scores shown are rerank
   relevance (0 to 1) plus the bonus.
+- The rerank runs on the cluster by default: a `$rerank` stage right after
+  `$rankFusion` ([Atlas Native Reranking](https://www.mongodb.com/docs/vector-search/query/aggregation-stages/rerank/),
+  public preview; switch it on under Project Settings; `rerank-3` needs an M10 or
+  larger cluster on MongoDB 9.0+). `RECALL_RERANK_BACKEND=voyage` sends the
+  candidates to Voyage's API from recall instead, as before. A cluster that refuses
+  `$rerank` (not switched on, model not offered) falls back to Voyage by itself and
+  says so once on stderr. Either way it is the same model, and `rerank-3`,
+  `rerank-3-lite`, `rerank-2.5` and `rerank-2.5-lite` share the 200M free tokens.
 
 Document shape:
 

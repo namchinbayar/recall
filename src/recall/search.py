@@ -5,7 +5,11 @@
    rank. Without the text index (or on a server that can't fuse) it falls
    back to vector search alone.
 2. Rerank: Voyage's reranker reads the query next to each candidate and
-   scores relevance directly, which beats either retriever's own score.
+   scores relevance directly, which beats either retriever's own score. By
+   default the cluster does it, as a `$rerank` stage right after `$rankFusion`
+   (Atlas Native Reranking), so the candidates never travel here to be sent
+   out again. RECALL_RERANK_BACKEND=voyage calls Voyage's API from here instead,
+   and a cluster that refuses `$rerank` falls back to that on its own.
 3. Recency: a small bonus that halves every RECENCY_HALF_LIFE_DAYS, so of two
    equally relevant chunks the newer one wins. It never outweighs relevance.
 4. Dated records: a session note says what was true on its day. When a newer
@@ -62,6 +66,7 @@ class Hit:
     tags: list[str]
     created_at: datetime | None = None
     session: str | None = None   # events only: the conversation the exchange belongs to
+    reranked: bool = False       # `score` is the cluster's $rerank score, not the retriever's
 
 
 class Results(list):
@@ -120,10 +125,58 @@ _PROJECT = {"$project": {
 }}
 
 
+MAX_NATIVE_RERANK = 1000      # the most documents one $rerank stage accepts
+RERANK_FIELD = "_rerank_text"
+
+
+def _by_name_expr(field: dict | str, name: str) -> dict | str:
+    """by_name as an aggregation expression: "the user" in `field` written as `name`, matched by
+    the same pattern ($regexFindAll), so the cluster's reranker reads what Voyage's read before."""
+    if not name or name == "the user":
+        return field
+    return {"$let": {
+        "vars": {"src": field, "found": {"$regexFindAll": {"input": field, "regex": _THE_USER.pattern, "options": "i"}}},
+        "in": {"$let": {
+            "vars": {"acc": {"$reduce": {
+                "input": "$$found",
+                "initialValue": {"out": "", "at": 0},
+                "in": {
+                    "out": {"$concat": [
+                        "$$value.out",
+                        {"$substrCP": ["$$src", "$$value.at", {"$subtract": ["$$this.idx", "$$value.at"]}]},
+                        {"$literal": name},
+                        {"$cond": [{"$eq": [{"$arrayElemAt": ["$$this.captures", 0]}, None]}, "", "'s"]},
+                    ]},
+                    "at": {"$add": ["$$this.idx", {"$strLenCP": "$$this.match"}]},
+                },
+            }}},
+            "in": {"$concat": ["$$acc.out", {"$substrCP": [
+                "$$src", "$$acc.at", {"$subtract": [{"$strLenCP": "$$src"}, "$$acc.at"]}]}]},
+        }},
+    }}
+
+
+def rerank_stages(settings: Settings, rerank_query: str, n: int) -> list[dict]:
+    """The cluster reranks the first `n` candidates by `rerank_query`, reading title and text as
+    Voyage's reranker did (with "the user" written as the owner's name, see by_name). The text it
+    reads is built in a field of its own, since $rerank fails on a document missing its `path`."""
+    text = {"$concat": [{"$ifNull": ["$title", ""]}, "\n", {"$ifNull": ["$text", ""]}]}
+    return [
+        {"$set": {RERANK_FIELD: _by_name_expr(text, owner())}},
+        {"$rerank": {
+            "query": {"text": rerank_query},
+            "path": RERANK_FIELD,
+            "numDocsToRerank": max(1, min(n, MAX_NATIVE_RERANK)),
+            "model": settings.rerank_model,
+        }},
+    ]
+
+
 def _pipelines(settings: Settings, query: str, vector: list[float], n: int, tags: list[str] | None,
                include_events: bool, exclude_tags: list[str] | None, window: when_mod.Window | None,
-               ) -> tuple[list[dict], list[dict]]:
-    """(fused, vector only) for one window; the window is applied inside both retrievers."""
+               rerank_query: str | None = None) -> tuple[list[dict], list[dict]]:
+    """(fused, vector only) for one window; the window is applied inside both retrievers. With
+    `rerank_query`, each ends in the cluster's $rerank and `score` is its relevance score."""
     vector_stage = {"$vectorSearch": {
         "index": settings.index_name,
         "path": "embedding",
@@ -132,16 +185,31 @@ def _pipelines(settings: Settings, query: str, vector: list[float], n: int, tags
         "limit": n,
         "filter": vector_filter(tags, include_events, exclude_tags, window),
     }}
+    rerank = rerank_stages(settings, rerank_query, n) if rerank_query is not None else []
     fused = [
         {"$rankFusion": {"input": {"pipelines": {
             "vector": [vector_stage],
             "text": [text_stage(settings, query, tags, include_events, exclude_tags, window), {"$limit": n}],
         }}}},
         {"$limit": n},
+        *rerank,
         _PROJECT,
     ]
-    plain = [vector_stage, {**_PROJECT, "$project": {**_PROJECT["$project"], "score": {"$meta": "vectorSearchScore"}}}]
+    plain = [vector_stage, *rerank,
+             _PROJECT if rerank else {"$project": {**_PROJECT["$project"], "score": {"$meta": "vectorSearchScore"}}}]
     return fused, plain
+
+
+def _rerank_refused(exc: OperationFailure, rerank_query: str | None) -> bool:
+    """The cluster would not run $rerank: not switched on, a model the tier lacks, a server too old."""
+    return rerank_query is not None and "rerank" in str(exc.details or exc).lower()
+
+
+_said_refused = False
+
+
+def _hits(rows, reranked: bool) -> list[Hit]:
+    return [Hit(**d, reranked=reranked) for d in rows]
 
 
 def _unindexed_date(exc: OperationFailure) -> bool:
@@ -158,31 +226,46 @@ def _in_window(h: Hit, window: when_mod.Window | None) -> bool:
 
 def candidates(
     settings: Settings, query: str, vector: list[float], n: int, tags: list[str] | None, include_events: bool,
-    exclude_tags: list[str] | None = None, window: when_mod.Window | None = None,
+    exclude_tags: list[str] | None = None, window: when_mod.Window | None = None, rerank_query: str | None = None,
 ) -> list[Hit]:
+    """The first `n` candidates of each database. With `rerank_query` the cluster reranks them and
+    each hit says so (`reranked`); when it refuses, they come back as retrieved."""
     colls = db.search_collections(settings)
     found: list[Hit] = []
     for coll in colls:
-        found += _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window)
+        found += _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window, rerank_query)
     if len(colls) > 1:      # each database ranked its own; interleave so no reranker still sees best first
         found.sort(key=lambda h: h.score, reverse=True)
     return found
 
 
-def _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window) -> list[Hit]:
-    fused, plain = _pipelines(settings, query, vector, n, tags, include_events, exclude_tags, window)
+def _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window,
+              rerank_query=None) -> list[Hit]:
+    global _said_refused
+    fused, plain = _pipelines(settings, query, vector, n, tags, include_events, exclude_tags, window, rerank_query)
+    reranked = rerank_query is not None
     try:
-        return [Hit(**d) for d in coll.aggregate(fused)]
+        try:
+            return _hits(coll.aggregate(fused), reranked)
+        except OperationFailure as exc:
+            if "HostUnreachable" in str(exc) or _rerank_refused(exc, rerank_query):
+                raise
+            if window is not None and _unindexed_date(exc):
+                # The index cannot filter by date yet: fetch wider without the window and filter here.
+                wide = _from_one(coll, settings, query, vector, n * 5, tags, include_events, exclude_tags, None,
+                                 rerank_query)
+                return [h for h in wide if _in_window(h, window)]
+            # No text index yet, or a server without $rankFusion: vector search alone.
+            print(f"hybrid search unavailable, using vector only: {exc.details or exc}", file=sys.stderr)
+        return _hits(coll.aggregate(plain), reranked)
     except OperationFailure as exc:
-        if "HostUnreachable" in str(exc):
+        if not _rerank_refused(exc, rerank_query):
             raise
-        if window is not None and _unindexed_date(exc):
-            # The index cannot filter by date yet: fetch wider without the window and filter here.
-            wide = _from_one(coll, settings, query, vector, n * 5, tags, include_events, exclude_tags, None)
-            return [h for h in wide if _in_window(h, window)]
-        # No text index yet, or a server without $rankFusion: vector search alone.
-        print(f"hybrid search unavailable, using vector only: {exc.details or exc}", file=sys.stderr)
-    return [Hit(**d) for d in coll.aggregate(plain)]
+        if not _said_refused:       # once per process: a long-running service would say it on every search
+            print(f"recall: the cluster refused $rerank, reranking through Voyage instead: {exc.details or exc}",
+                  file=sys.stderr)
+            _said_refused = True
+        return _from_one(coll, settings, query, vector, n, tags, include_events, exclude_tags, window, None)
 
 
 def browse(settings: Settings, window: when_mod.Window, limit: int, tags: list[str] | None,
@@ -286,6 +369,13 @@ def yield_to_newer(hits: list[Hit], margin: float | None = None) -> list[Hit]:
     return sorted(hits, key=lambda h: h.score, reverse=True) if moved else hits
 
 
+def _reranker(settings: Settings, found: list[Hit]):
+    """The scores the cluster gave, when it reranked every candidate; else Voyage's API, from here."""
+    if found and all(h.reranked for h in found):
+        return lambda q, docs: [h.score for h in found]
+    return lambda q, docs: embed.rerank(settings, q, docs)
+
+
 def search(
     settings: Settings,
     query: str,
@@ -321,9 +411,11 @@ def search(
     query = rest if window is not None and rest else query
     vector = embed.embed_query(settings, query)
     n = max(pool, limit) if pool else max(limit * 4, POOL_FLOOR)
-    found = candidates(settings, query, vector, n, tags, include_events, exclude_tags, window)
     use_rerank = rerank and bool(settings.rerank_model)
-    ranked = rank(query, found, len(found), (lambda q, docs: embed.rerank(settings, q, docs)) if use_rerank else None)
+    native = use_rerank and settings.rerank_backend == "atlas"
+    found = candidates(settings, query, vector, n, tags, include_events, exclude_tags, window,
+                       rerank_query=by_name(query) if native else None)
+    ranked = rank(query, found, len(found), _reranker(settings, found) if use_rerank else None)
     if use_rerank:          # without the reranker a score is a place in the list, and the margin means nothing
         ranked = yield_to_newer(ranked)
     out += per_source(ranked, cap)[:limit]

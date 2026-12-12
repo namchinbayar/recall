@@ -114,10 +114,11 @@ def eval_cmd(
     settings = config.load()
     rerank = not no_rerank and bool(settings.rerank_model)
     how = {"limit": limit, "rerank": settings.rerank_model if rerank else None, "pool": pool, "model": settings.voyage_model,
-           "stored": settings.doc_model}
+           "stored": settings.doc_model, "rerank_on": settings.rerank_backend if rerank else None}
     models = settings.voyage_model + (f" (stored: {settings.doc_model})" if settings.doc_model != settings.voyage_model else "")
     typer.secho(f"{len(cases)} questions, top {limit}, embeddings {models}, "
-                f"rerank {how['rerank'] or 'off'}" + (f", pool {pool}" if pool else ""), fg="bright_black")
+                f"rerank {how['rerank'] or 'off'}" + (f" on {how['rerank_on']}" if rerank else "")
+                + (f", pool {pool}" if pool else ""), fg="bright_black")
 
     ignore = evals.load_ignore(file)
 

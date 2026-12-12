@@ -58,6 +58,10 @@ class Settings:
     voyage_base_url: str | None = None
     text_index_name: str = "text_index"
     rerank_model: str | None = "rerank-3"
+    # Where the reranker runs: "atlas" asks the cluster to rerank inside the search pipeline ($rerank,
+    # Atlas Native Reranking); "voyage" sends the candidates to Voyage's API from here, as before.
+    # When the cluster refuses $rerank, a search falls back to "voyage" by itself.
+    rerank_backend: str = "atlas"
     # Other databases on the same cluster that search also reads. Nothing is ever written to them.
     read_dbs: tuple[str, ...] = ()
     # Database user given apart from the URI (MONGODB_USERNAME / MONGODB_PASSWORD). They replace any
@@ -86,6 +90,14 @@ def _read_dbs(own: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(n for n in names if n and n != own))
 
 
+def _rerank_backend() -> str:
+    """RECALL_RERANK_BACKEND: atlas (the default) or voyage."""
+    value = os.environ.get("RECALL_RERANK_BACKEND", "").strip().lower() or "atlas"
+    if value not in ("atlas", "voyage"):
+        raise SystemExit(f"RECALL_RERANK_BACKEND must be atlas or voyage, not {value!r}.")
+    return value
+
+
 def load() -> Settings:
     db_name = os.environ.get("RECALL_DB", "recall")
     return Settings(
@@ -101,6 +113,7 @@ def load() -> Settings:
         text_index_name=os.environ.get("RECALL_TEXT_INDEX", "text_index"),
         # Empty RECALL_RERANK_MODEL turns reranking off.
         rerank_model=os.environ.get("RECALL_RERANK_MODEL", "rerank-3") or None,
+        rerank_backend=_rerank_backend(),
         read_dbs=_read_dbs(db_name),
         mongodb_username=os.environ.get("MONGODB_USERNAME") or None,
         mongodb_password=os.environ.get("MONGODB_PASSWORD") or None,
