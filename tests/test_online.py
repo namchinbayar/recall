@@ -116,7 +116,7 @@ def test_a_failing_key_lookup_refuses_instead_of_crashing(settings):
 async def test_online_offers_every_tool_except_the_local_only_one(settings):
     tools = {t.name for t in await online.build(settings, verifier(settings)).list_tools()}
     assert tools == {
-        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "list_sources",
+        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "list_sources",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
         "vault_list", "vault_get", "vault_save",
@@ -258,7 +258,7 @@ def test_an_agent_key_cannot_forget_or_open_the_vault(monkeypatch):
     access = online.agent_for(AGENT_KEY, online.load_settings(AGENT_ENV))
     monkeypatch.setattr(online, "get_access_token", lambda: access)
     by_name = {fn.__name__: (fn, scope) for fn, scope, _ in mcp_server.TOOLS if scope}
-    for name in ("forget", "vault_list", "vault_get", "vault_save"):
+    for name in ("forget", "create_room", "vault_list", "vault_get", "vault_save"):
         fn, scope = by_name[name]
         assert online.owner_only(fn, scope)
         with pytest.raises(ToolError, match="owner"):
@@ -318,3 +318,71 @@ def test_an_agent_key_can_use_the_prompts(monkeypatch):
     access = online.agent_for(AGENT_KEY, online.load_settings(AGENT_ENV))
     monkeypatch.setattr(online, "get_access_token", lambda: access)
     assert "## Memory (recall)" in online.guarded(mcp_server.setup_memory, mcp_server.READ_SCOPE)(host="codex")
+
+
+
+# ----- agent keys limited to rooms ---------------------------------------------------
+
+ROOM_KEY = "rk_" + "r" * 40
+ROOM_ENV = ENV | {"RECALL_AGENT_KEYS": f"cloud:{hashlib.sha256(AGENT_KEY.encode()).hexdigest()},"
+                                       f"claude:{hashlib.sha256(ROOM_KEY.encode()).hexdigest()}:rooms=claude+work"}
+
+
+def test_room_limits_are_parsed_and_a_bad_one_stops_the_server():
+    s = online.load_settings(ROOM_ENV)
+    assert [name for name, _ in s.agent_keys] == ["cloud", "claude"]
+    assert s.agent_rooms == (("claude", ("claude", "work")),)
+    for bad in (":rooms=", ":rooms=Bad Name", ":room=claude", ":claude"):
+        with pytest.raises(SystemExit, match="rooms="):
+            online.load_settings(ENV | {"RECALL_AGENT_KEYS": f"x:{'a' * 64}{bad}"})
+
+
+def test_only_a_limited_key_carries_rooms():
+    s = online.load_settings(ROOM_ENV)
+    assert online.rooms_of(online.agent_for(ROOM_KEY, s)) == ["claude", "work"]
+    assert online.rooms_of(online.agent_for(AGENT_KEY, s)) is None
+
+
+def test_a_room_key_reaches_only_its_rooms_through_three_tools(monkeypatch):
+    access = online.agent_for(ROOM_KEY, online.load_settings(ROOM_ENV))
+    monkeypatch.setattr(online, "get_access_token", lambda: access)
+    seen = []
+    monkeypatch.setattr(mcp_server, "_run", lambda name, args: seen.append((name, args.get("room"))) or "ok")
+    by_name = {fn.__name__: (fn, scope) for fn, scope, _ in mcp_server.TOOLS if scope}
+    remember, scope = by_name["remember"]
+    assert online.guarded(remember, scope)(fact="Deploys use deploy.sh.", room="work") == "ok"
+    with pytest.raises(ToolError, match="only these rooms"):
+        online.guarded(remember, scope)(fact="x")              # two rooms: it must say which
+    with pytest.raises(ToolError, match="only these rooms"):
+        online.guarded(remember, scope)(fact="x", room="family")
+    for name in ("profile", "catch_up", "feedback", "recent_events", "open_items", "list_rooms", "save_note"):
+        fn, scope = by_name[name]
+        with pytest.raises(ToolError, match="reaches only rooms"):
+            online.guarded(fn, scope)()
+    with pytest.raises(ToolError, match="reaches only rooms"):
+        online.guarded(mcp_server.setup_memory, mcp_server.READ_SCOPE)()
+    with pytest.raises(ResourceError, match="reaches only rooms"):
+        online.guarded(mcp_server.memory_resource, mcp_server.READ_SCOPE, ResourceError)(id="0123456789ab")
+    assert seen == [("remember", "work")]
+
+
+def test_a_key_with_one_room_gets_it_filled_in(monkeypatch):
+    env = ENV | {"RECALL_AGENT_KEYS": f"claude:{hashlib.sha256(ROOM_KEY.encode()).hexdigest()}:rooms=claude"}
+    access = online.agent_for(ROOM_KEY, online.load_settings(env))
+    monkeypatch.setattr(online, "get_access_token", lambda: access)
+    seen = []
+    monkeypatch.setattr(mcp_server, "_run", lambda name, args: seen.append((name, args.get("room"))) or "ok")
+    online.guarded(mcp_server.search, mcp_server.READ_SCOPE)(query="deploy")
+    online.guarded(mcp_server.list_memories, mcp_server.READ_SCOPE)()
+    assert seen == [("search_knowledge", "claude"), ("list_memories", "claude")]
+
+
+def test_a_room_key_cannot_use_serve():
+    s = online.load_settings(ROOM_ENV)
+    app = online.build(s, verifier(s)).streamable_http_app(
+        streamable_http_path=s.path,
+        transport_security=TransportSecuritySettings(allowed_hosts=[s.public_host], allowed_origins=[s.public_origin]),
+    )
+    with TestClient(app, base_url=s.public_origin) as client:
+        resp = client.post("/serve", json={"op": "profile"}, headers={"Authorization": f"Bearer {ROOM_KEY}"})
+    assert resp.status_code == 403

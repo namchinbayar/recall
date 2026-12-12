@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from .. import db, embed
+from .. import db, embed, rooms
 from ..config import Settings
 
 MEMORY_TAG = "memory"
@@ -17,7 +17,7 @@ REPLACED = "replaced by a newer fact"     # the same words `recall learn` writes
 def remember(
     settings: Settings, fact: str, tags: list[str] | None = None, *,
     vector: list[float] | None = None, created_at: datetime | None = None, extra: dict | None = None,
-    replaces: str | None = None,
+    replaces: str | None = None, room: str | None = None,
 ) -> str:
     """Store one fact as a single chunk. Returns the source id. A fact that looks like it
     holds a secret is refused (ValueError), as sync refuses such a file.
@@ -27,19 +27,29 @@ def remember(
     `replaces` names a stored memory this fact corrects: the new fact is stored first, then the
     old one is retired (not deleted), so `restore` can bring it back. The retirement names the
     new fact as what replaced it, as `recall learn` does. An id that is not a stored memory is
-    refused before anything is written."""
+    refused before anything is written.
+
+    `room` stores the fact in that room (rooms.py) instead of the owner's own memory; a fact
+    in a room can only replace one in the same room."""
     from .. import sync
 
     fact = fact.strip()
     if not fact:
         raise ValueError("empty fact")
     sync.refuse_secret(fact)
+    if room is not None:
+        room = rooms.require(settings, room)
+        tags = [*(tags or []), rooms.TAG, rooms.tag(room)]
     if replaces is not None:
         replaces = replaces.strip()
         if not MEMORY_ID.match(replaces):
             raise ValueError("replaces takes a memory id, memory:xxxxxxxxxxxx; notes and saved pages cannot be replaced")
-        if db.chunks(settings).find_one({"source": replaces}, {"_id": 1}) is None:
+        old = db.chunks(settings).find_one({"source": replaces}, {"_id": 1, "tags": 1})
+        if old is None:
             raise ValueError(f"{replaces} is not a stored memory (it may already be retired or forgotten)")
+        if rooms.room_of(old.get("tags")) != room:
+            raise ValueError(f"{replaces} is in {_place(rooms.room_of(old.get('tags')))}, "
+                             f"and this fact goes to {_place(room)}: a memory can only replace one in the same place")
         extra = {**(extra or {}), "replaces": replaces}
     source = f"memory:{uuid.uuid4().hex[:12]}"
     if vector is None:
@@ -60,17 +70,26 @@ def remember(
     return source
 
 
+def _place(room: str | None) -> str:
+    return f"room '{room}'" if room else "the owner's own memory"
+
+
 def forget(settings: Settings, source: str) -> int:
     if not source.startswith("memory:"):
         raise ValueError("forget only removes memory:* sources; use `recall rm` for others")
     return db.chunks(settings).delete_many({"source": source}).deleted_count
 
 
-def recent(settings: Settings, limit: int = 20) -> list[dict]:
+def recent(settings: Settings, limit: int = 20, room: str | None = None) -> list[dict]:
+    """The newest memories: the owner's own, or with `room`, that room's."""
+    if room:
+        match = {"tags": {"$all": [MEMORY_TAG, rooms.tag(room)]}}
+    else:
+        match = {"tags": {"$all": [MEMORY_TAG], "$nin": [rooms.TAG]}}
     cur = (
         db.chunks(settings)
-        .find({"tags": MEMORY_TAG}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
-                                     "replaces": 1, "learned.replaces": 1})
+        .find(match, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+                      "replaces": 1, "learned.replaces": 1})
         .sort("created_at", -1)
         .limit(limit)
     )

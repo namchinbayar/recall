@@ -557,6 +557,28 @@ def remember(
                                          if replaces else ""))
 
 
+@app.command(name="rooms")
+def rooms_cmd(
+    create: Annotated[str | None, typer.Option("--create", help="Make a room with this name.")] = None,
+    purpose: Annotated[str | None, typer.Option("--purpose", help="What the new room is for.")] = None,
+) -> None:
+    """Rooms: pools of memories apart from your own, which assistants share by naming them."""
+    from . import rooms
+
+    settings = config.load()
+    if create:
+        try:
+            made = rooms.create(settings, create, purpose, by="cli")
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        typer.echo(f"room '{create}' created" if made else f"room '{create}' already exists")
+        return
+    found = rooms.listing(settings)
+    for r in found:
+        typer.echo(f"{r['name']:<16} {r['memories']:>5} memories  {r.get('purpose') or ''}".rstrip())
+    typer.echo(f"{len(found)} room(s)" if found else "no rooms yet; `recall rooms --create claude` makes one")
+
+
 def main() -> None:
     try:
         app()

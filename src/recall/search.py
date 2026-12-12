@@ -82,6 +82,8 @@ def _date_range(window: when_mod.Window | None) -> dict:
 
 def _excluded(tags: list[str] | None, include_events: bool, exclude_tags: list[str] | None = None) -> list[str]:
     base = ["vault"] if tags or include_events else ["vault", "event"]
+    if not any(t.startswith("room:") for t in tags or ()):
+        base.append("room")     # rooms' memories only when one room is asked for (rooms.py)
     return base + sorted(set(exclude_tags or ()) - set(base))
 
 
