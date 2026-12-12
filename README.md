@@ -318,6 +318,24 @@ expect = []                                        # nothing stored answers it: 
   session note, a fact deep in a long note, a time in the question, exact words.
 - Each question costs one embedding call and one rerank call. Nothing is written to the
   database.
+- Feedback (below) changes rankings, so check it the same way: `recall eval --save` with
+  `RECALL_FEEDBACK_WEIGHT=0`, then `recall eval` with the default, and keep the weight only
+  if no question got worse.
+
+### Feedback
+
+Assistants can say a search hit helped or misled with the `feedback` tool (the app has
+Helped and Misled buttons under each search result; the API takes `POST /api/v1/feedback`).
+Every judgement is kept in the `feedback` collection with the query, who gave it and why.
+`source_scores` keeps one value per source between -1 and 1, moved by each judgement with a
+Rescorla-Wagner step (`v += 0.2 * (r - v)`, r = +1 or -1), so one vote is never decisive.
+Old judgements fade: the value halves every `RECALL_FEEDBACK_HALF_LIFE_DAYS` (default 90)
+without new ones. Search adds `RECALL_FEEDBACK_WEIGHT` (default 0.05, the recency bonus's
+scale) times the value to a hit's score, so feedback breaks near-ties and pushes down
+sources that keep misleading; relevance still decides. 0 turns it off. A source marked
+misleading at least three times, still below -0.6, shows in `recall doctor` as a warning;
+nothing is retired or removed for it. Search results over MCP end with a one-line reminder
+that the tool exists. `recall init` creates the index `source_scores` is read by.
 
 Write the questions from the sources, the way they would really be asked, and not from what
 search returns today; otherwise the set only measures what already works. The question set
@@ -559,7 +577,8 @@ by the main instance, so turn those off for the profile.
   words: names, ids, error strings), reranks them with Voyage `rerank-3`, and
   adds a small recency bonus (`RECALL_RECENCY_WEIGHT`, default 0.05, halving
   every `RECALL_RECENCY_HALF_LIFE_DAYS`, default 30) so the newer of two
-  equally relevant chunks wins. A session note is a record of one day and is never
+  equally relevant chunks wins; feedback adds a bonus of the same size (see
+  [Feedback](#feedback)). A session note is a record of one day and is never
   brought up to date, so when a newer source of another kind (a memory, a synced
   note, a saved page) scores within `RECALL_RECORD_MARGIN` of it (default 0.075;
   0 turns this off), the session note is placed just below that source. With
@@ -753,7 +772,7 @@ thinking blocks, is passed back unchanged.
 
 `recall mcp` serves recall over MCP (stdio; for HTTP see [Online](#online)), so Claude Code, Codex, Kiro,
 Copilot, Cursor and Hermes can search and save directly. Each client starts
-its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `list_memories`,
+its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `feedback`, `list_memories`,
 `list_sources`, `save_url_or_file`, `save_note`, `recent_events`,
 `metrics_summary`, `metrics_manual`, `record_metric`, `open_items`, `close_open_item`,
 `reopen_open_item`. They share their code
@@ -878,6 +897,7 @@ token, checked exactly as for MCP, and each route needs its permission.
 | `GET /memories?limit=&learned=1` | read | recent memories |
 | `POST /memories` `{fact, tags, replaces}` | write | stores one fact; `replaces` (a memory id, optional) retires the memory it corrects |
 | `DELETE /memories/{id}` | forget | deletes one memory |
+| `POST /feedback` `{source, helpful, query, why}` | write | says a search hit helped or misled (see [Feedback](#feedback)) |
 | `GET /retired`, `POST /retired/{id}/restore` | read, write | memories a newer fact replaced; put one back |
 | `POST /notes` `{text, title, tags}` | write | saves a note |
 | `GET /sources`, `GET /source?id=` | read | what is saved; one source's text |

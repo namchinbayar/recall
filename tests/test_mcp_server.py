@@ -32,7 +32,7 @@ async def test_tool_list_and_hints():
     async with Client(mcp_server.mcp) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert set(tools) == {
-        "profile", "catch_up", "search", "remember", "forget", "list_memories", "list_sources", "save_url_or_file",
+        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "list_sources", "save_url_or_file",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
     }
@@ -244,3 +244,37 @@ async def test_an_unknown_or_malformed_memory_is_an_error(memories, uri):
     async with Client(mcp_server.mcp) as client:
         with pytest.raises(Exception):
             await client.read_resource(uri)
+
+
+
+@pytest.mark.anyio
+async def test_feedback_records_who_and_reports_a_bad_source(monkeypatch):
+    from recall import feedback as feedback_mod
+
+    seen = []
+
+    def record(settings, source, helpful, query=None, why=None, by=None):
+        if source == "nope":
+            raise ValueError("nope is not stored")
+        seen.append((source, helpful, query, why, by))
+        return feedback_mod.Score(source, -0.2, 1, WHEN)
+
+    monkeypatch.setattr(mcp_server, "_settings", lambda: "SETTINGS")
+    monkeypatch.setattr(feedback_mod, "record", record)
+    async with Client(mcp_server.mcp) as client:
+        ok = await client.call_tool("feedback", {"source": "note:abc", "helpful": False, "why": "moved in October"})
+        bad = await client.call_tool("feedback", {"source": "nope", "helpful": True})
+    assert ok.content[0].text == "noted; note:abc now leans misleading (-0.20 after 1 judgement)"
+    assert bad.is_error and "not stored" in bad.content[0].text
+    assert seen == [("note:abc", False, None, "moved in October", "local")]
+
+
+@pytest.mark.anyio
+async def test_search_results_end_with_the_feedback_hint_only_when_there_are_hits(monkeypatch):
+    answers = {"niri": "### niri\nsource: note:abc #0\ntext", "nothing": "no results"}
+    monkeypatch.setattr(mcp_server, "_settings", lambda: "SETTINGS")
+    monkeypatch.setattr(mcp_server.agent_tools, "run", lambda settings, name, args: (answers[args["query"]], False))
+    async with Client(mcp_server.mcp, raise_exceptions=True) as client:
+        found = (await client.call_tool("search", {"query": "niri"})).content[0].text
+        empty = (await client.call_tool("search", {"query": "nothing"})).content[0].text
+    assert found.endswith(mcp_server.FEEDBACK_HINT) and empty == "no results"

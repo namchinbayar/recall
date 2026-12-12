@@ -228,6 +228,21 @@ def check_online(url: str | None = None, get: Callable[..., httpx.Response] = ht
     return Check("online", True, "hosted recall up, database reachable")
 
 
+def check_feedback(settings: Settings, now: datetime) -> Check:
+    """Sources assistants keep marking misleading: shown so someone replaces or retires them, never alerted."""
+    from . import feedback
+
+    try:
+        bad = feedback.misleading(settings, now)
+    except Exception as exc:
+        return Check("feedback", False, f"cannot read the scores ({type(exc).__name__})", warn=True)
+    if not bad:
+        return Check("feedback", True, "no source keeps misleading")
+    named = ", ".join(s.source for s in bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
+    return Check("feedback", False, f"marked misleading again and again: {named} (correct with "
+                 f"`recall remember --replaces`, or `recall learned`)", warn=True)
+
+
 def run(settings: Settings, restarts: dict | None = None, now: datetime | None = None) -> tuple[list[Check], dict]:
     """All checks, plus the restart counts to hand to the next run."""
     now = now or datetime.now(timezone.utc)
@@ -236,7 +251,7 @@ def run(settings: Settings, restarts: dict | None = None, now: datetime | None =
     checks.append(atlas)
     if atlas.ok:  # the rest of the database checks would only repeat the same failure
         checks += [check_indexes(settings), check_plain_indexes(settings),
-                   check_metrics(settings, now), check_events(settings, now)]
+                   check_metrics(settings, now), check_events(settings, now), check_feedback(settings, now)]
     checks += [check_embeddings(settings), check_spool(now), check_vault_key()]
     checks += [c for c in (check_assistant(), check_online()) if c]
     return checks, counts

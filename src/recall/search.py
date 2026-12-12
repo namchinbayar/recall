@@ -8,6 +8,8 @@
    scores relevance directly, which beats either retriever's own score.
 3. Recency: a small bonus that halves every RECENCY_HALF_LIFE_DAYS, so of two
    equally relevant chunks the newer one wins. It never outweighs relevance.
+   Feedback works the same way: a source assistants marked helpful gets a little
+   more, one they marked misleading a little less (feedback.py).
 4. Dated records: a session note says what was true on its day. When a newer
    source of another kind answers nearly as well, the session note goes below it.
 5. One source, one place: a long note matching in five chunks would fill the
@@ -32,7 +34,7 @@ from datetime import datetime, timezone
 
 from pymongo.errors import OperationFailure
 
-from . import db, embed, when as when_mod
+from . import db, embed, feedback as feedback_mod, when as when_mod
 from .config import Settings, owner
 
 RECENCY_WEIGHT = float(os.environ.get("RECALL_RECENCY_WEIGHT", "0.05"))
@@ -249,15 +251,19 @@ def by_name(text: str, name: str | None = None) -> str:
     return _THE_USER.sub(lambda m: name + ("'s" if m.group(1) else ""), text)
 
 
-def rank(query: str, hits: list[Hit], limit: int, rerank_fn=None, now: datetime | None = None) -> list[Hit]:
-    """Order candidates by rerank score (or retrieval order) plus the recency bonus."""
+def rank(query: str, hits: list[Hit], limit: int, rerank_fn=None, now: datetime | None = None,
+         feedback: dict[str, float] | None = None, feedback_weight: float | None = None) -> list[Hit]:
+    """Order candidates by rerank score (or retrieval order) plus the recency bonus, plus
+    `feedback_weight` times each source's feedback value (between -1 and 1) where it has one."""
     now = now or datetime.now(timezone.utc)
     if rerank_fn is not None and hits:
         scores = rerank_fn(by_name(query), [by_name(f"{h.title}\n{h.text}") for h in hits])
     else:
         scores = [1.0 / (60 + i) * 60 for i in range(len(hits))]  # keep retrieval order, scaled to ~1
+    weight = feedback_mod.WEIGHT if feedback_weight is None else feedback_weight
+    feedback = feedback or {}
     for h, s in zip(hits, scores):
-        h.score = s + recency_bonus(h.created_at, now)
+        h.score = s + recency_bonus(h.created_at, now) + weight * feedback.get(h.source, 0.0)
     return sorted(hits, key=lambda h: h.score, reverse=True)[:limit]
 
 
@@ -284,6 +290,17 @@ def yield_to_newer(hits: list[Hit], margin: float | None = None) -> list[Hit]:
             r.score = max(newer) - 0.001
             moved = True
     return sorted(hits, key=lambda h: h.score, reverse=True) if moved else hits
+
+
+def _feedback(settings: Settings, hits: list[Hit]) -> dict[str, float]:
+    """The feedback values of the candidates' sources; nothing when feedback is off or unreadable."""
+    if not feedback_mod.WEIGHT or not hits:
+        return {}
+    try:
+        return feedback_mod.scores(settings, [h.source for h in hits])
+    except OperationFailure as exc:         # a search still answers without the nudge
+        print(f"recall: feedback scores unavailable ({exc})", file=sys.stderr)
+        return {}
 
 
 def search(
@@ -323,7 +340,8 @@ def search(
     n = max(pool, limit) if pool else max(limit * 4, POOL_FLOOR)
     found = candidates(settings, query, vector, n, tags, include_events, exclude_tags, window)
     use_rerank = rerank and bool(settings.rerank_model)
-    ranked = rank(query, found, len(found), (lambda q, docs: embed.rerank(settings, q, docs)) if use_rerank else None)
+    ranked = rank(query, found, len(found), (lambda q, docs: embed.rerank(settings, q, docs)) if use_rerank else None,
+                  feedback=_feedback(settings, found))
     if use_rerank:          # without the reranker a score is a place in the list, and the margin means nothing
         ranked = yield_to_newer(ranked)
     out += per_source(ranked, cap)[:limit]

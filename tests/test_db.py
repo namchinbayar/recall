@@ -36,6 +36,8 @@ def test_plain_indexes_are_named_as_mongodb_names_them():
 
 
 def test_init_indexes_what_the_lists_and_counts_filter_on(monkeypatch):
+    scores = Collection()
+    monkeypatch.setattr(db, "source_scores", lambda settings: scores)
     coll = Collection()
     monkeypatch.setattr(db, "chunks", lambda settings: coll)
     status = db.ensure_indexes(SETTINGS)
@@ -46,6 +48,8 @@ def test_init_indexes_what_the_lists_and_counts_filter_on(monkeypatch):
 
 
 def test_init_says_which_plain_indexes_it_created(monkeypatch):
+    scores = Collection()
+    monkeypatch.setattr(db, "source_scores", lambda settings: scores)
     coll = Collection(have=ALL[:-1])
     monkeypatch.setattr(db, "chunks", lambda settings: coll)
     first = db.ensure_indexes(SETTINGS)
@@ -62,3 +66,11 @@ def test_doctor_warns_about_a_missing_plain_index_without_alerting(monkeypatch):
     assert "tags_1_created_at_-1" in check.detail and "recall init" in check.detail
     coll.have.append("tags_1_created_at_-1")
     assert doctor.check_plain_indexes(SETTINGS) == doctor.Check("plain indexes", True, "all 5 present")
+
+
+def test_init_indexes_feedback_scores_by_source(monkeypatch):
+    coll, scores = Collection(), Collection()
+    monkeypatch.setattr(db, "chunks", lambda settings: coll)
+    monkeypatch.setattr(db, "source_scores", lambda settings: scores)
+    db.ensure_indexes(SETTINGS)
+    assert scores.created == [([("source", 1)], {"unique": True})]
