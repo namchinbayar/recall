@@ -27,14 +27,18 @@ This module keeps what was settled, apart from the notes (collection `open_items
   AGE_DAYS are left out where assistants read the list and on the app's Open page, which
   says how many it left out and shows them on request.
 - An item is open while its note still lists it and no closure exists for it. A note rewritten
-  when its session continues speaks for itself: what it no longer lists is gone, and a reworded
-  item is a new item.
+  when its session continues speaks for itself: what it no longer lists is gone. A reworded
+  item gets a new id, so a closure would be lost with the old wording and the item would come
+  back. Before settling, each closure whose item its note no longer lists is carried to the
+  open item of that note whose words are closest to it, when they are close enough (SIMILAR);
+  no model is asked. The old closure is kept and says where it went, so it is carried once.
 
 The notes themselves are never changed, so a search still finds what was open on that day.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -290,11 +294,28 @@ class Store:
             "opened_at": item.when, "how": how, "why": why, "quote": quote, "closed_by": by, "closed_at": now,
         }, upsert=True)
 
+    def orphans(self, sources: list[str]) -> list[dict]:
+        """Closures of items of these notes that were not carried to a reworded item yet."""
+        if not sources:
+            return []
+        return list(self.coll.find({"kind": "closed", "source": {"$in": sources}, "carried_to": {"$exists": False}}))
+
+    def carry(self, old: dict, item: Item, now: datetime) -> None:
+        """Close `item` the way `old` was closed, and mark `old` as carried to it."""
+        self.coll.replace_one({"_id": item.id}, {
+            "_id": item.id, "kind": "closed", "text": item.text, "source": item.source, "title": item.title,
+            "opened_at": item.when, "how": old.get("how", "done"), "why": old.get("why", ""),
+            "quote": old.get("quote", ""), "closed_by": old.get("closed_by", "?"),
+            "closed_at": old.get("closed_at") or now, "carried_from": old["_id"], "carried_at": now,
+        }, upsert=True)
+        self.coll.update_one({"_id": old["_id"]}, {"$set": {"carried_to": item.id, "carried_at": now}})
+
     def reopen(self, item_id_: str) -> bool:
         return self.coll.delete_one({"_id": item_id_, "kind": "closed"}).deleted_count > 0
 
     def recent(self, limit: int = 30) -> list[dict]:
-        return list(self.coll.find({"kind": "closed"}).sort("closed_at", -1).limit(limit))
+        """The latest closures; one carried to a reworded item is listed under its new wording only."""
+        return list(self.coll.find({"kind": "closed", "carried_to": {"$exists": False}}).sort("closed_at", -1).limit(limit))
 
     def looked_at(self, source: str) -> str | None:
         """The digest of the note text that was last settled, or None."""
@@ -319,6 +340,67 @@ class Store:
         self.coll.replace_one({"_id": f"settled:{source}"},
                               {"_id": f"settled:{source}", "kind": "settled", "digest": digest, "closed": closed, "at": now},
                               upsert=True)
+
+
+# ----- carrying closures across a rewrite -----------------------------------------
+
+SIMILAR = 0.6           # how alike a reworded item must be to the closed one to take its closure
+_WORD = re.compile(r"[\w'./:-]+")
+
+
+def _words(text: str) -> list[str]:
+    return [w.strip(".:'-") for w in _WORD.findall(text.lower()) if w.strip(".:'-")]
+
+
+def likeness(a: str, b: str) -> float:
+    """How alike two wordings of an item are, 0 to 1: the better of the words in order
+    (difflib over word lists) and the shared words (Jaccard), so a reordered sentence and a
+    lightly edited one both count."""
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb:
+        return 0.0
+    ordered = difflib.SequenceMatcher(None, wa, wb, autojunk=False).ratio()
+    shared = len(set(wa) & set(wb)) / len(set(wa) | set(wb))
+    return max(ordered, shared)
+
+
+def pair_rewrites(note: Session, orphans: list[dict], closed: set[str]) -> list[tuple[dict, Item]]:
+    """(closure, item) pairs: each closure of this note whose item the note no longer lists,
+    with the still open item of the note that reads most like it, at least SIMILAR. Best pairs
+    first; each closure and each item is used once."""
+    listed = {i.id for i in note.items}
+    lost = [o for o in orphans if o.get("source") == note.source and o["_id"] not in listed and o.get("text")]
+    candidates = [i for i in note.items if i.id not in closed]
+    scored = sorted(((likeness(o["text"], i.text), n, o, i) for n, o in enumerate(lost) for i in candidates),
+                    key=lambda t: (t[0], -t[1]), reverse=True)
+    used_o: set[str] = set()
+    used_i: set[str] = set()
+    out = []
+    for score, _, o, i in scored:
+        if score < SIMILAR or o["_id"] in used_o or i.id in used_i:
+            continue
+        used_o.add(o["_id"])
+        used_i.add(i.id)
+        out.append((o, i))
+    return out
+
+
+def carry_rewrites(sessions: list[Session], store, closed: set[str], now: datetime, write: bool = True,
+                   echo: Callable[[str], None] = lambda line: None) -> int:
+    """Carry the closures of reworded items to their new wording; `closed` gains the new ids.
+    With `write` False nothing is written and the count says how many would be carried."""
+    orphans = store.orphans([s.source for s in sessions if s.items])
+    if not orphans:
+        return 0
+    carried = 0
+    for note in sessions:
+        for old, item in pair_rewrites(note, orphans, closed):
+            if write:
+                store.carry(old, item, now)
+            closed.add(item.id)
+            carried += 1
+            echo(f"  kept closed after a rewrite: {item.text[:80]}")
+    return carried
 
 
 # ----- closing by hand -------------------------------------------------------------
@@ -489,14 +571,18 @@ def settle_pending(
     since), oldest first, and close what each one settled. With `ask` None nothing is asked or
     written: the counts say what would be (`chars` is the size of the prompts).
 
-    Returns counts: asked, closed, nothing (no earlier open item to ask about), failed, chars."""
+    Closures of reworded items are carried to their new wording first (carry_rewrites), for
+    every note loaded, since a note can be rewritten long after it was settled.
+
+    Returns counts: asked, closed, reworded (closures carried to a new wording), nothing (no earlier open item to ask about), failed, chars."""
     from . import serve
 
     now = now or datetime.now(timezone.utc)
     sessions = read_notes((load or serve._note_chunks)(settings, since - timedelta(days=LOOKBACK_DAYS)))
     all_ids = [i.id for s in sessions for i in s.items]
     closed = store.closed(all_ids)
-    counts = {"asked": 0, "closed": 0, "nothing": 0, "failed": 0, "chars": 0}
+    counts = {"asked": 0, "closed": 0, "reworded": 0, "nothing": 0, "failed": 0, "chars": 0}
+    counts["reworded"] = carry_rewrites(sessions, store, closed, now, write=ask is not None, echo=echo)
     due = [s for s in reversed(sessions) if s.when and s.when >= since and store.looked_at(s.source) != s.digest]
     for note in due[:limit]:
         has_say = bool(sections(note.text, ("done", "decisions")) or note.items)

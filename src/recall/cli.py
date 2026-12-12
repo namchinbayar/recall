@@ -342,11 +342,13 @@ def open_cmd(
             tokens = int(counts["chars"] / openitems.CHARS_PER_TOKEN) + counts["asked"] * openitems.REVIEW_TOKENS
             cost = "" if price is None else f", about ${(tokens * price[0] + counts['asked'] * openitems.REPLY_TOKENS * price[1]) / 1e6:.2f} on {model}"
             typer.echo(f"dry run: {counts['asked']} note(s) to ask about (about {tokens:,} tokens in{cost}); "
-                       f"{counts['nothing']} with no earlier open item to settle")
+                       f"{counts['nothing']} with no earlier open item to settle; "
+                       f"{counts['reworded']} closure(s) to carry to a reworded item")
             return
         settler = openitems.Settler(settings)
         counts = settler.run(typer.echo, start, limit)
-        typer.echo(f"open items: {counts['closed']} closed by {counts['asked']} note(s), {counts['nothing']} with nothing to settle, "
+        typer.echo(f"open items: {counts['closed']} closed by {counts['asked']} note(s), {counts['reworded']} kept closed after a rewrite, "
+                   f"{counts['nothing']} with nothing to settle, "
                    f"{counts['failed']} failed; {counts['sorted']} sorted by kind ({settler.usage['calls']} model call(s), "
                    f"{settler.usage['input']:,} tokens in, {settler.usage['output']:,} out, {settler.model})")
         if counts["failed"] or counts["sort_failed"]:
