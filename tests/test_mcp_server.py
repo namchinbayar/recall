@@ -32,7 +32,7 @@ async def test_tool_list_and_hints():
     async with Client(mcp_server.mcp) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert set(tools) == {
-        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "list_sources", "save_url_or_file",
+        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "list_sources", "save_url_or_file",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
     }

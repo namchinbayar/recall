@@ -22,9 +22,10 @@ def hit(title, days_old=0, score=0.0):
 
 
 @pytest.mark.parametrize("tags, events, excluded", [
-    (None, False, ["vault", "event"]),
-    (None, True, ["vault"]),
-    (["hermes"], False, ["vault"]),
+    (None, False, ["vault", "event", "room"]),
+    (None, True, ["vault", "room"]),
+    (["hermes"], False, ["vault", "room"]),
+    (["room:claude"], False, ["vault"]),          # one room asked for: its memories, and only those
 ])
 def test_filters_always_exclude_vault(tags, events, excluded):
     vf = search.vector_filter(tags, events)
@@ -38,11 +39,11 @@ def test_filters_always_exclude_vault(tags, events, excluded):
 
 
 def test_exclude_tags_reach_both_retrievers_and_cannot_readmit_the_vault():
-    out = ["vault", "desktop-notification", "hermes-memory"]
+    out = ["vault", "room", "desktop-notification", "hermes-memory"]
     assert search.vector_filter(None, True, ["hermes-memory", "desktop-notification", "vault"]) == {"tags": {"$nin": out}}
     ts = search.text_stage(SETTINGS, "q", None, True, ["hermes-memory", "desktop-notification"])["$search"]["compound"]
     assert ts["mustNot"] == [{"in": {"path": "tags", "value": out}}]
-    assert search._excluded(None, False, ["event"]) == ["vault", "event"]
+    assert search._excluded(None, False, ["event"]) == ["vault", "event", "room"]
 
 
 def test_recency_bonus_halves():
@@ -195,7 +196,7 @@ def test_a_window_reaches_both_retrievers():
     assert vf["$and"][1] == {"created_at": {"$gte": WINDOW.start, "$lt": WINDOW.end}}
     ts = search.text_stage(SETTINGS, "q", ["hermes"], False, None, WINDOW)["$search"]["compound"]
     assert ts["filter"][1] == {"range": {"path": "created_at", "gte": WINDOW.start, "lt": WINDOW.end}}
-    assert search.vector_filter(None, False) == {"tags": {"$nin": ["vault", "event"]}}    # no window, no clause
+    assert search.vector_filter(None, False) == {"tags": {"$nin": ["vault", "event", "room"]}}    # no window, no clause
 
 
 def test_per_source_cap_keeps_best_first():

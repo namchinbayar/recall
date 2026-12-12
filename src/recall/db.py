@@ -66,6 +66,11 @@ def source_scores(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["source_scores"]
 
 
+def rooms(settings: Settings) -> Collection:
+    """Which rooms exist (rooms.py); their memories live in chunks, tagged room and room:<name>."""
+    return client(settings)[settings.db_name]["rooms"]
+
+
 def state(settings: Settings) -> Collection:
     """Small bookkeeping documents for `recall learn`: one per conversation, the profile, the import mark."""
     return client(settings)[settings.db_name]["learn_state"]

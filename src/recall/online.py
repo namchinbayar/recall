@@ -78,6 +78,8 @@ class OnlineSettings:
     extra_hosts: tuple[str, ...] = ()
     # Agents allowed in with a key instead of a sign-in: (name, SHA-256 of the key in hex).
     agent_keys: tuple[tuple[str, str], ...] = ()
+    # Agents whose key reaches only some rooms (rooms.py): (name, room names).
+    agent_rooms: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def path(self) -> str:
@@ -116,15 +118,41 @@ def load_settings(env: Mapping[str, str] = os.environ) -> OnlineSettings:
         jwks_url=env.get("RECALL_ONLINE_JWKS_URL", "").strip(),
         extra_hosts=tuple(h.strip() for h in env.get("RECALL_ONLINE_HOSTS", "").split(",") if h.strip()),
         agent_keys=agent_keys(env.get("RECALL_AGENT_KEYS", "")),
+        agent_rooms=agent_rooms(env.get("RECALL_AGENT_KEYS", "")),
     )
+
+
+def _entries(text: str):
+    """Each RECALL_AGENT_KEYS entry as (name, digest, rest): "name:sha256hex[:rooms=a+b]"."""
+    for entry in filter(None, (e.strip() for e in text.split(","))):
+        name, _, tail = entry.partition(":")
+        digest, _, rest = tail.partition(":")
+        yield name.strip(), digest.strip().lower(), rest.strip()
+
+
+def agent_rooms(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """The agents limited to rooms, from entries ending ":rooms=a+b"; exits on anything else there."""
+    from . import rooms
+
+    found = []
+    for name, _, rest in _entries(text):
+        if not rest:
+            continue
+        kind, _, names = rest.partition("=")
+        try:
+            limited = tuple(rooms.check_name(n) for n in names.split("+")) if kind.strip() == "rooms" else ()
+        except ValueError:
+            limited = ()
+        if not limited:
+            raise SystemExit("an agent key limited to rooms ends :rooms=name or :rooms=name+other, e.g. cloud:<hex>:rooms=claude")
+        found.append((name, limited))
+    return tuple(found)
 
 
 def agent_keys(text: str) -> tuple[tuple[str, str], ...]:
     """Parse "name:sha256hex,name2:sha256hex"; exits on an entry that is not a SHA-256."""
     found = []
-    for entry in filter(None, (e.strip() for e in text.split(","))):
-        name, _, digest = entry.partition(":")
-        name, digest = name.strip(), digest.strip().lower()
+    for name, digest, _ in _entries(text):
         if not name or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise SystemExit("RECALL_AGENT_KEYS entries look like name:<64 hex characters>, the SHA-256 of the key")
         found.append((name, digest))
@@ -139,8 +167,11 @@ def agent_for(token: str, settings: OnlineSettings) -> AccessToken | None:
     for name, known in settings.agent_keys:
         if hmac.compare_digest(digest, known):
             # Every scope, so the connection opens; the tools an agent may not use refuse it themselves.
+            claims: dict = {"agent": name}
+            if limited := dict(settings.agent_rooms).get(name):
+                claims["rooms"] = list(limited)
             return AccessToken(token=token, client_id=f"agent:{name}", scopes=list(SCOPES),
-                               resource=settings.url, subject=f"agent:{name}", claims={"agent": name})
+                               resource=settings.url, subject=f"agent:{name}", claims=claims)
     log.info("refused an agent key no entry in RECALL_AGENT_KEYS matches")
     return None
 
@@ -228,8 +259,31 @@ class JwtVerifier:
 
 
 def owner_only(fn: Callable[..., str], scope: str) -> bool:
-    """Tools an agent key never gets: forgetting, and everything in the vault."""
-    return scope == mcp_server.FORGET_SCOPE or fn.__name__.startswith("vault_")
+    """Tools an agent key never gets: forgetting, making rooms, and everything in the vault."""
+    return scope == mcp_server.FORGET_SCOPE or fn.__name__.startswith("vault_") or fn.__name__ == "create_room"
+
+
+# All that an agent key limited to rooms reaches, and only inside its rooms: no profile, events,
+# open items, vault, prompts or resources, and nothing of the owner's own memory.
+ROOM_TOOLS = frozenset({"search", "remember", "list_memories"})
+
+
+def rooms_of(access: AccessToken | None) -> list[str] | None:
+    """The rooms an agent key is limited to; None for a key or sign-in that is not limited."""
+    return (access.claims or {}).get("rooms") if access else None
+
+
+def in_room(fn: Callable[..., str], access: AccessToken, kwargs: dict, error: type[Exception]) -> dict:
+    """The call's arguments for a key limited to rooms, with its room filled in or checked."""
+    allowed = rooms_of(access) or []
+    if fn.__name__ not in ROOM_TOOLS:
+        raise error(f"this agent key reaches only rooms ({', '.join(allowed)}) through search, remember and list_memories")
+    room = kwargs.get("room")
+    if room is None and len(allowed) == 1:
+        return {**kwargs, "room": allowed[0]}
+    if room not in allowed:
+        raise error(f"this agent key reaches only these rooms: {', '.join(allowed)}; pass one as room")
+    return kwargs
 
 
 def guarded(fn: Callable[..., str], scope: str, error: type[Exception] = ToolError) -> Callable[..., str]:
@@ -244,6 +298,8 @@ def guarded(fn: Callable[..., str], scope: str, error: type[Exception] = ToolErr
             raise error(f"this sign-in does not include the {scope} permission")
         if people_only and is_agent(access):
             raise error("this tool is only for the owner's own sign-in, not an agent key")
+        if rooms_of(access) is not None:
+            kwargs = in_room(fn, access, kwargs, error)
         return fn(*args, **kwargs)
     return inner
 
@@ -280,6 +336,8 @@ def build(settings: OnlineSettings, verifier: object | None = None) -> MCPServer
         access = await verifier.verify_token(bearer(request)) if bearer(request) else None
         if access is None or mcp_server.READ_SCOPE not in access.scopes:
             return JSONResponse({"ok": False, "error": "sign-in or agent key required"}, status_code=401)
+        if rooms_of(access) is not None:      # a memory provider gets the owner's context: not for a room's key
+            return JSONResponse({"ok": False, "error": "this agent key reaches only rooms"}, status_code=403)
         line = await request.body()
         try:
             op = json.loads(line).get("op")

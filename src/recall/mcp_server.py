@@ -36,6 +36,8 @@ When a stored memory turns out to be wrong or out of date, call remember with th
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
 When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
 source id, so later searches lean on it a little more or less. \
+Rooms (list_rooms) are shared pools apart from their own memory: pass room= to search, remember \
+and list_memories only when they or your instructions name a room. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
@@ -60,6 +62,8 @@ EXCERPT_CHARS = 700
 OPEN_NOTES = 100         # sessions in one open_items answer: enough for a model to read, not the whole fortnight
 
 ADD = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+ROOM_HELP = ("A room's name: work in that shared pool instead of the user's own memory. Leave it out "
+             "unless the user or your instructions name a room.")
 
 # The permission an online caller needs for each kind of tool (see online.py).
 READ_SCOPE, WRITE_SCOPE, FORGET_SCOPE = "recall:read", "recall:write", "recall:forget"
@@ -106,6 +110,7 @@ def search(
     full: Annotated[bool, Field(description="Return whole chunks (about 1,500 characters each) instead of excerpts.")] = False,
     since: Annotated[str | None, Field(description="Only things from this date on, YYYY-MM-DD (their local time).")] = None,
     until: Annotated[str | None, Field(description="Only things up to and including this date, YYYY-MM-DD.")] = None,
+    room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
 ) -> str:
     """Hybrid search (meaning plus exact words, reranked) over saved material and memories.
     Scores near 1 are strong matches; below about 0.3 is weak. Each hit is a 700-character
@@ -117,7 +122,7 @@ def search(
     the window exactly."""
     found = _run("search_knowledge", {
         "query": query, "limit": limit, "tags": tags, "include_events": include_events,
-        "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until,
+        "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until, "room": room,
     })
     return found + FEEDBACK_HINT if "\nsource: " in found else found
 
@@ -215,10 +220,11 @@ def remember(
     replaces: Annotated[str | None, Field(description=(
         "Id of a stored memory this fact corrects, memory:xxxxxxxxxxxx. That memory is retired "
         "(kept, but out of search) and can be restored."))] = None,
+    room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
 ) -> str:
     """Store one durable fact (a preference, decision, correction, or fact about their setup).
     To correct a stored memory, pass its id in replaces rather than forgetting it."""
-    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces})
+    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces, "room": room})
 
 
 @tool(FORGET_SCOPE, title="Forget a memory", annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
@@ -250,9 +256,42 @@ def feedback(
 
 
 @tool(READ_SCOPE, title="List memories", annotations=READ)
-def list_memories(limit: Annotated[int, Field(ge=1, le=100)] = 20) -> str:
+def list_memories(
+    limit: Annotated[int, Field(ge=1, le=100)] = 20,
+    room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
+) -> str:
     """The most recent memories with their ids."""
-    return _run("list_memories", {"limit": limit})
+    return _run("list_memories", {"limit": limit, "room": room})
+
+
+@tool(WRITE_SCOPE, title="Create a room", annotations=ADD)
+def create_room(
+    name: Annotated[str, Field(description="1 to 32 lowercase letters, digits or dashes, e.g. claude.")],
+    purpose: Annotated[str | None, Field(description="What the room is for, in a sentence.")] = None,
+) -> str:
+    """Make a room: a pool of memories kept apart from the user's own, which several assistants
+    share by passing room= to search, remember and list_memories. Only the owner can make one."""
+    from . import rooms
+
+    access = get_access_token()
+    try:
+        made = rooms.create(_settings(), name, purpose, by=(access.subject if access else "local"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    name = rooms.check_name(name)
+    return f"room '{name}' created" if made else f"room '{name}' already exists"
+
+
+@tool(READ_SCOPE, title="List rooms", annotations=READ)
+def list_rooms() -> str:
+    """Every room, with what it is for and how many memories it holds."""
+    from . import rooms
+
+    found = rooms.listing(_settings())
+    if not found:
+        return "no rooms yet; create_room makes one"
+    return "\n".join(f"{r['name']}  {r['memories']} memor{'y' if r['memories'] == 1 else 'ies'}"
+                     + (f"  {r['purpose']}" if r.get("purpose") else "") for r in found)
 
 
 @tool(READ_SCOPE, title="List sources", annotations=READ)

@@ -772,7 +772,7 @@ thinking blocks, is passed back unchanged.
 
 `recall mcp` serves recall over MCP (stdio; for HTTP see [Online](#online)), so Claude Code, Codex, Kiro,
 Copilot, Cursor and Hermes can search and save directly. Each client starts
-its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `feedback`, `list_memories`,
+its own copy. Tools: `profile`, `catch_up`, `search`, `remember`, `forget`, `feedback`, `list_memories`, `create_room`, `list_rooms`,
 `list_sources`, `save_url_or_file`, `save_note`, `recent_events`,
 `metrics_summary`, `metrics_manual`, `record_metric`, `open_items`, `close_open_item`,
 `reopen_open_item`. They share their code
@@ -831,6 +831,28 @@ codex mcp add recall -- ~/.local/bin/recall-mcp
 
 Other clients take the same command (`~/.local/bin/recall-mcp`, no
 arguments) in their MCP settings.
+
+## Rooms
+
+A room is a pool of memories kept apart from your own, which several assistants share by
+naming it. Make one with `recall rooms --create claude --purpose "what Claude sessions share"`
+(or the `create_room` tool, owner only); `recall rooms` lists them with their counts.
+
+- `search`, `remember` and `list_memories` take `room=`. A room is searched alone: none of
+  your own material comes along, and without `room=` nothing of any room does. Your lists,
+  profile, catch-up and `recall learn` never see room memories.
+- A room's memories are ordinary memory chunks tagged `room` and `room:<name>`, so no new
+  index is needed. `replaces` works inside a room, never across the line.
+- Your own sign-in and every assistant on this machine reach every room. For an agent that
+  should reach only rooms, add `:rooms=name` (or `:rooms=a+b`) to its entry in
+  `RECALL_AGENT_KEYS`, e.g. `cloud:<hex>:rooms=claude`. Such a key reaches `search`,
+  `remember` and `list_memories` and nothing else, only inside its rooms (with one room it
+  is filled in); not your memories, profile, events, open items, vault, prompts or resources,
+  and not `/serve`.
+- For Claude sessions: create the `claude` room, then tell them in their standing
+  instructions (CLAUDE.md, a Project's instructions) to keep working notes about your
+  projects there with `room="claude"` and personal facts in your own memory. A Claude that
+  runs without your sign-in gets a key limited to `rooms=claude`.
 
 ## Online
 
