@@ -30,7 +30,14 @@ class FakeStore:
         return set(ids) & set(self.closures)
 
     def close(self, item, how, why, by, now, quote=""):
-        self.closures[item.id] = {"text": item.text, "how": how, "why": why, "by": by}
+        self.closures[item.id] = {"_id": item.id, "text": item.text, "source": item.source, "how": how, "why": why, "by": by}
+
+    def orphans(self, sources):
+        return [dict(c) for c in self.closures.values() if c.get("source") in sources and "carried_to" not in c]
+
+    def carry(self, old, item, now):
+        self.closures[item.id] = {**old, "_id": item.id, "text": item.text, "source": item.source, "carried_from": old["_id"]}
+        self.closures[old["_id"]]["carried_to"] = item.id
 
     def kinds(self, sources):
         return {i: k for s in sources for i, k in self.sorted.get(s, {}).items()}
@@ -198,9 +205,10 @@ def test_settle_pending_goes_oldest_first_and_looks_at_each_note_once():
     since = NOW - timedelta(days=30)
     kw = dict(now=NOW, load=lambda s, d: data, near=lambda s, n: set())
     counts = openitems.settle_pending(None, store, ask, since, lines.append, **kw)
-    assert counts == {"asked": 2, "closed": 3, "nothing": 1, "failed": 0, "chars": counts["chars"]} and counts["chars"] > 500
+    assert counts == {"asked": 2, "closed": 3, "reworded": 0, "nothing": 1, "failed": 0, "chars": counts["chars"]} and counts["chars"] > 500
     assert store.closures[push]["by"] == "session:b" and store.closures[renew_a]["how"] == "carried"
-    assert store.closures[renew_b] == {"text": "Renew the token.", "how": "done", "why": "The session renewed the token.", "by": "session:c"}
+    assert store.closures[renew_b] == {"_id": renew_b, "text": "Renew the token.", "source": "session:b", "how": "done",
+                                       "why": "The session renewed the token.", "by": "session:c"}
     assert renew_a not in asked[1] and renew_b in asked[1]           # c is not shown what b already closed
     assert set(store.marks) == {"session:a", "session:b", "session:c"}
     assert lines == ["  closed   2 open item(s): session:b", "  closed   1 open item(s): session:c"]
@@ -230,6 +238,58 @@ def test_a_dry_run_and_a_failed_call_write_nothing():
     assert set(fresh.marks) == {"session:a"}
 
 
+def test_likeness_counts_light_edits_and_reordering_but_not_a_different_item():
+    assert openitems.likeness("Nothing is pushed.", "nothing is pushed") == 1.0
+    assert openitems.likeness("recall commit `d8ad95e` is not pushed.", "Commit `d8ad95e` in recall is not pushed yet.") >= openitems.SIMILAR
+    assert openitems.likeness("The gitlens API key expires Dec 4.", "The gitlens API key expires on Dec 4.") >= openitems.SIMILAR
+    assert openitems.likeness("Nothing is pushed.", "The token needs renewing.") < openitems.SIMILAR
+    assert openitems.likeness("Push the recall branch.", "Push the ledger branch and deploy it to production.") < openitems.SIMILAR
+    assert openitems.likeness("", "anything") == 0.0
+
+
+def test_a_closure_follows_its_item_when_the_note_rewords_it():
+    first = rows("session:a", 4, note(still=("recall commit `d8ad95e` is not pushed.", "The token needs renewing.")))
+    data = list(first)
+    since = NOW - timedelta(days=30)
+    kw = dict(now=NOW, load=lambda s, d: data, near=lambda s, n: set())
+    store = FakeStore()
+    old = openitems.read_notes(first)[0].items[0]
+    store.close(old, "done", "Pushed by hand.", "hand", NOW)
+
+    # the note is rewritten: one item reworded, one new item that reads like nothing closed
+    data[:] = rows("session:a", 4, note(still=("Commit `d8ad95e` in recall is not pushed yet.", "The token needs renewing.",
+                                              "Ask about the invoice.")))
+    lines = []
+    dry = openitems.settle_pending(None, store, None, since, lines.append, **kw)
+    assert dry["reworded"] == 1 and "carried_to" not in store.closures[old.id] and len(store.closures) == 1   # a dry run writes nothing
+
+    counts = openitems.settle_pending(None, store, lambda *a: answer(), since, lines.append, **kw)
+    new = openitems.item_id("session:a", "Commit `d8ad95e` in recall is not pushed yet.")
+    assert counts["reworded"] == 1
+    assert store.closures[new]["how"] == "done" and store.closures[new]["why"] == "Pushed by hand."
+    assert store.closures[new]["carried_from"] == old.id and store.closures[old.id]["carried_to"] == new
+    assert set(store.closures) == {old.id, new}                     # the token and the invoice stay open
+    assert any("kept closed after a rewrite" in line for line in lines)
+
+    # carried once: reopening the new item does not bring the closure back from the old one
+    del store.closures[new]
+    assert openitems.settle_pending(None, store, lambda *a: answer(), since, **kw)["reworded"] == 0
+
+
+def test_a_closure_goes_to_the_closest_wording_only_and_never_across_notes():
+    a = openitems.read_notes(rows("session:a", 4, note(still=("The gitlens API key expires Dec 4.",))))[0]
+    store = FakeStore()
+    store.close(a.items[0], "dropped", "No longer used.", "hand", NOW)
+    b = openitems.read_notes(rows("session:b", 5, note(still=("The gitlens API key expires on Dec 4.",))))[0]
+    assert openitems.pair_rewrites(b, store.orphans(["session:a", "session:b"]), set()) == []        # another note's item
+    rewritten = openitems.read_notes(rows("session:a", 4, note(still=(
+        "The gitlens key expires around Dec 4.", "The gitlens API key expires on Dec 4."))))[0]
+    pairs = openitems.pair_rewrites(rewritten, store.orphans(["session:a"]), set())
+    assert [i.text for _, i in pairs] == ["The gitlens API key expires on Dec 4."]
+    closed = {pairs[0][1].id}
+    assert openitems.pair_rewrites(rewritten, store.orphans(["session:a"]), closed)[0][1].text == "The gitlens key expires around Dec 4."
+
+
 def test_closing_by_hand_needs_a_real_item_and_records_where_it_was_said():
     data = rows("session:a", 4, note(still=("Push it.", "Sign in on the phone.")))
     push = openitems.item_id("session:a", "Push it.")
@@ -239,7 +299,7 @@ def test_closing_by_hand_needs_a_real_item_and_records_where_it_was_said():
     assert openitems.find(None, "open:ffffffffffff", NOW, kw["load"]) is None
 
     item = openitems.close_by_hand(None, push, "done", "  Pushed it   this morning. ", "assistant", **kw)
-    assert item.text == "Push it." and store.closures[push] == {"text": "Push it.", "how": "done", "why": "Pushed it this morning.", "by": "assistant"}
+    assert item.text == "Push it." and store.closures[push] == {"_id": push, "text": "Push it.", "source": "session:a", "how": "done", "why": "Pushed it this morning.", "by": "assistant"}
     sign = openitems.item_id("session:a", "Sign in on the phone.")
     openitems.close_by_hand(None, sign, "dropped", "", "app", **kw)
     assert store.closures[sign]["why"] == "" and store.closures[sign]["how"] == "dropped"

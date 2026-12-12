@@ -388,7 +388,8 @@ a.meta { align-self: flex-start; display: inline-flex; align-items: center; min-
 	border-block-start: 1px solid var(--line); text-decoration: none;
 }
 .list > .row:first-child { border-block-start: 0; padding-block-start: 2px; }
-@media (hover: hover) { a.row:hover .row-title { color: var(--gold-strong); } }
+@media (hover: hover) { a.row:hover .row-title, .hit-link:hover .row-title { color: var(--gold-strong); } }
+.hit-link { display: flex; flex-direction: column; gap: 4px; color: inherit; text-decoration: none; }
 .row-meta { display: flex; justify-content: space-between; gap: 12px; }
 .row-title { font: 400 1.0625rem/1.3 var(--serif); }
 .row-text { font-size: 0.875rem; color: var(--muted); }

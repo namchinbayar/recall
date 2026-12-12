@@ -52,6 +52,7 @@ def calls(monkeypatch):
     fake("do_search", lambda q, *rest: {"query": q, "hits": []})
     fake("do_memories", {"memories": []})
     fake("do_remember", {"id": MEMORY})
+    fake("do_feedback", lambda source, helpful, *rest: {"source": source, "value": 0.2, "judgements": 1})
     fake("do_forget", {"removed": 1})
     fake("do_retired", {"memories": []})
     fake("do_restore", {"restored": 1})
@@ -76,7 +77,7 @@ EVERY_ROUTE = [
     ("GET", "/api/v1/sources"), ("GET", "/api/v1/source?id=note:abc"), ("GET", "/api/v1/events"),
     ("GET", "/api/v1/events/counts"), ("GET", "/api/v1/profile"),
     ("GET", "/api/v1/open"), ("GET", "/api/v1/open/closed"), ("POST", f"/api/v1/open/{OPEN}/done"),
-    ("POST", f"/api/v1/open/{OPEN}/reopen"),
+    ("POST", f"/api/v1/open/{OPEN}/reopen"), ("POST", "/api/v1/feedback"),
 ]
 
 
@@ -368,3 +369,17 @@ def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
     assert out["notes"][0] == {"source": "session:a", "title": "Older work", "at": "2026-11-08T12:00:00+00:00", "folder": "~/x",
                                "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},
                                                            {"id": OPEN, "text": "Nothing is pushed.", "kind": "check"}]}
+
+
+
+def test_feedback_is_kept_with_who_gave_it(http, calls):
+    resp = http.post("/api/v1/feedback", json={"source": "note:abc", "helpful": True, "query": "which terminal"},
+                     headers=bearer())
+    assert (resp.status_code, resp.json()) == (201, {"source": "note:abc", "value": 0.2, "judgements": 1})
+    assert calls == [("do_feedback", "note:abc", True, "which terminal", None, ME)]
+
+
+@pytest.mark.parametrize("body", [{"source": "note:abc"}, {"source": "note:abc", "helpful": "yes"}, {"helpful": True}])
+def test_feedback_needs_a_source_and_a_yes_or_no(http, calls, body):
+    assert http.post("/api/v1/feedback", json=body, headers=bearer()).status_code == 400
+    assert calls == []

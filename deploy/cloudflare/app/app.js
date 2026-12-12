@@ -304,6 +304,25 @@ async function forget(memory, after) {
 	}
 }
 
+/** Helped / Misled under a search hit: later searches lean on that source a little more or less. */
+function rateButtons(hit, q) {
+	const row = el("div", { class: "row-actions" });
+	const rate = async (helpful) => {
+		for (const button of row.querySelectorAll("button")) button.disabled = true;
+		try {
+			await api("/feedback", { method: "POST", body: { source: hit.source, helpful, query: q } });
+			row.replaceChildren(el("span", { class: "small muted" }, helpful ? "Marked helpful" : "Marked misleading"));
+		} catch (error) {
+			for (const button of row.querySelectorAll("button")) button.disabled = false;
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		}
+	};
+	row.append(
+		el("button", { class: "button quiet", type: "button", onclick: () => rate(true) }, "Helped"),
+		el("button", { class: "button quiet", type: "button", onclick: () => rate(false) }, "Misled"));
+	return row;
+}
+
 async function restore(memory, after) {
 	try {
 		await api(`/retired/${encodeURIComponent(memory.id)}/restore`, { method: "POST" });
@@ -634,12 +653,14 @@ async function search({ params, paint, live }) {
 			el("p", { class: "label", role: "status" }, hits.length ? plural(hits.length, "result") : "Nothing found"),
 			hits.length
 				? el("div", { class: "list" }, hits.map((hit) =>
-					el("a", { class: "row", href: itemHref(hit.source) },
-						el("div", { class: "row-meta" },
-							el("span", { class: `label kind-${kindOf(hit.kind)}` }, [kindName(hit.kind), day(hit.at)].filter(Boolean).join(" · ")),
-							el("span", { class: "label" }, Number(hit.score ?? 0).toFixed(2))),
-						el("div", { class: "row-title" }, hit.title || "Untitled"),
-						el("div", { class: "row-text clamp-3" }, plain(hit.text)))))
+					el("div", { class: "row hit" },
+						el("a", { class: "hit-link", href: itemHref(hit.source) },
+							el("div", { class: "row-meta" },
+								el("span", { class: `label kind-${kindOf(hit.kind)}` }, [kindName(hit.kind), day(hit.at)].filter(Boolean).join(" · ")),
+								el("span", { class: "label" }, Number(hit.score ?? 0).toFixed(2))),
+							el("div", { class: "row-title" }, hit.title || "Untitled"),
+							el("div", { class: "row-text clamp-3" }, plain(hit.text))),
+						rateButtons(hit, q))))
 				: empty(events ? "Try other words." : "Try other words, or include alerts and chats."),
 		);
 	} catch (error) {

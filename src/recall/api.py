@@ -193,6 +193,13 @@ def do_memories(limit: int, learned_only: bool) -> dict:
     return {"memories": [memory_json(r) for r in rows]}
 
 
+def do_feedback(source: str, helpful: bool, query: str | None, why: str | None, by: str | None) -> dict:
+    from . import feedback
+
+    score = feedback.record(mcp_server._settings(), source, helpful, query=query, why=why, by=by)
+    return {"source": score.source, "value": round(score.value, 3), "judgements": score.n}
+
+
 def do_remember(fact: str, tags: list[str], replaces: str | None = None) -> dict:
     out = {"id": memory.remember(mcp_server._settings(), fact, tags or None, replaces=replaces)}
     return {**out, "replaced": replaces} if replaces else out
@@ -401,6 +408,18 @@ def register(server, verifier) -> None:
         if replaces is not None and not (isinstance(replaces, str) and _MEMORY_ID.match(replaces)):
             raise Refused(400, "replaces must be a memory id, memory:xxxxxxxxxxxx")
         return await run(do_remember, _text(body, "fact", MAX_FACT), _tags(body.get("tags")), replaces)
+
+    @route("/feedback", "POST", WRITE, status=201)
+    async def rate(request: Request) -> dict:
+        body = await _body(request)
+        helpful = body.get("helpful")
+        if not isinstance(helpful, bool):
+            raise Refused(400, "helpful must be true or false")
+        access = request.state.access
+        return await run(do_feedback, _text(body, "source", MAX_TITLE * 4), helpful,
+                         _text(body, "query", MAX_FACT, required=False) or None,
+                         _text(body, "why", MAX_FACT, required=False) or None,
+                         access.subject or access.client_id)
 
     @route("/memories/{id}", "DELETE", FORGET)
     async def forget(request: Request) -> dict:

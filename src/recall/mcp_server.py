@@ -17,6 +17,7 @@ from functools import cache
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -33,6 +34,8 @@ on lately and what was left open. When they say they did something that is on th
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
 When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
+When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
+source id, so later searches lean on it a little more or less. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
@@ -112,10 +115,14 @@ def search(
     3 days ago, in October, since 2026-11-20) limit results to that window, and a query that is only
     a time ("what did I do yesterday") lists that window newest first; since/until set
     the window exactly."""
-    return _run("search_knowledge", {
+    found = _run("search_knowledge", {
         "query": query, "limit": limit, "tags": tags, "include_events": include_events,
         "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until,
     })
+    return found + FEEDBACK_HINT if "\nsource: " in found else found
+
+
+FEEDBACK_HINT = "\n\n(If a hit clearly helped or misled, say so with feedback(source, helpful).)"
 
 
 @tool(READ_SCOPE, title="Who the user is", annotations=READ)
@@ -219,6 +226,27 @@ def forget(source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxx
     """Delete one memory by id, for something that should not be kept at all. Only memory:* ids.
     To correct a fact, call remember with replaces instead: that keeps the old one restorable."""
     return _run("forget", {"source": source})
+
+
+@tool(WRITE_SCOPE, title="Rate a search hit", annotations=ADD)
+def feedback(
+    source: Annotated[str, Field(description="The source id a search hit showed, e.g. memory:0123456789ab or a URL.")],
+    helpful: Annotated[bool, Field(description="true if it helped answer; false if it was wrong, out of date or misleading.")],
+    query: Annotated[str | None, Field(description="The search it came up for.")] = None,
+    why: Annotated[str | None, Field(description="A few words on why, e.g. 'he moved in October'.")] = None,
+) -> str:
+    """Say whether a search hit helped. Later searches rank that source a little higher or lower;
+    relevance still decides. Use it when a hit clearly helped or clearly misled, not for every hit.
+    If a memory is simply wrong, also correct it with remember(..., replaces=)."""
+    from . import feedback as feedback_mod
+
+    access = get_access_token()
+    by = (access.subject or access.client_id) if access else "local"
+    try:
+        score = feedback_mod.record(_settings(), source, helpful, query=query, why=why, by=by)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"noted; {feedback_mod.describe(score)}"
 
 
 @tool(READ_SCOPE, title="List memories", annotations=READ)
@@ -357,6 +385,7 @@ continues something, call `catch_up` to see what my other assistants did lately 
 - Before answering about my setup, projects, past decisions or anything I saved, call `search`. \
 Time words in the query ("yesterday", "last week") limit it to that window.
 - When I state a lasting fact, preference or decision, call `remember` with one standalone sentence.
+- When a search hit clearly helped, or was wrong or out of date, call `feedback` with its source id.
 - When a stored memory turns out to be wrong or out of date, call `remember` with the corrected fact \
 and the old memory's id in `replaces`. Use `forget` only for something that should not be kept at all.
 - When I say something on the open list is done or no longer matters, close it with \

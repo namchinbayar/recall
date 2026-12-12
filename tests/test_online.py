@@ -116,7 +116,7 @@ def test_a_failing_key_lookup_refuses_instead_of_crashing(settings):
 async def test_online_offers_every_tool_except_the_local_only_one(settings):
     tools = {t.name for t in await online.build(settings, verifier(settings)).list_tools()}
     assert tools == {
-        "profile", "catch_up", "search", "remember", "forget", "list_memories", "list_sources",
+        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "list_sources",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
         "vault_list", "vault_get", "vault_save",
@@ -263,7 +263,7 @@ def test_an_agent_key_cannot_forget_or_open_the_vault(monkeypatch):
         assert online.owner_only(fn, scope)
         with pytest.raises(ToolError, match="owner"):
             online.guarded(fn, scope)()
-    for name in ("search", "remember", "save_note", "recent_events"):
+    for name in ("search", "remember", "feedback", "save_note", "recent_events"):
         assert not online.owner_only(*by_name[name])
 
 
