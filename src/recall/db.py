@@ -71,6 +71,16 @@ def rooms(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["rooms"]
 
 
+def accounts(settings: Settings) -> Collection:
+    """Members with a recall of their own, each in its own database (accounts.py). The owner's database only."""
+    return client(settings)[settings.db_name]["accounts"]
+
+
+def usage(settings: Settings) -> Collection:
+    """Calls per member and day, for RECALL_MEMBER_DAILY_CALLS. The owner's database only."""
+    return client(settings)[settings.db_name]["usage"]
+
+
 def state(settings: Settings) -> Collection:
     """Small bookkeeping documents for `recall learn`: one per conversation, the profile, the import mark."""
     return client(settings)[settings.db_name]["learn_state"]
@@ -139,6 +149,8 @@ def ensure_indexes(settings: Settings) -> str:
     for keys, options in PLAIN_INDEXES:
         coll.create_index(keys, **options)
     source_scores(settings).create_index([("source", 1)], unique=True)     # search reads it by source
+    accounts(settings).create_index([("subject", 1)], unique=True)          # one account per sign-in
+    usage(settings).create_index([("subject", 1), ("day", 1)], unique=True)
     status = [f"created plain index '{name}'" for name in new]
     kept = len(PLAIN_INDEXES) - len(new)
     if kept:

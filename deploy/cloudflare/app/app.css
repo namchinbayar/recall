@@ -136,6 +136,8 @@ main:focus { outline: none; }
 .tabs a[aria-current="page"] { color: var(--gold); }
 
 .signed-out .tabs, .signed-out .top-end { display: none; }
+/* An account the owner added has no timeline or open items: those are the owner's. */
+.member .tabs a:is([data-tab="timeline"], [data-tab="open"]) { display: none; }
 
 @media (min-width: 760px) {
 	.wordmark { padding-inline: 24px 20px; border-inline-end: 1px solid var(--line); }

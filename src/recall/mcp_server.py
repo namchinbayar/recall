@@ -13,6 +13,8 @@ tools even when the env file is missing; the call then reports what's wrong.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache
 from typing import Annotated, Literal
 
@@ -87,11 +89,37 @@ def tool(scope: str | None, online_only: bool = False, **options):
 
 
 @cache
-def _settings() -> config.Settings:
+def _owner_settings() -> config.Settings:
     try:
         return config.load()
     except SystemExit as exc:
         raise ToolError(f"recall is not configured: {exc}") from None
+
+
+# The settings of the member (accounts.py) a request is for, set by the online server for the
+# length of one call; unset, every tool works on the owner's recall as always.
+_member: ContextVar[config.Settings | None] = ContextVar("recall_member", default=None)
+
+
+def _settings() -> config.Settings:
+    return _member.get() or _owner_settings()
+
+
+_settings.cache_clear = _owner_settings.cache_clear     # type: ignore[attr-defined]
+
+
+@contextmanager
+def as_member(settings: config.Settings):
+    """Every _settings() inside is the member's (threads started inside inherit it)."""
+    token = _member.set(settings)
+    try:
+        yield settings
+    finally:
+        _member.reset(token)
+
+
+def member() -> config.Settings | None:
+    return _member.get()
 
 
 def _run(name: str, args: dict) -> str:

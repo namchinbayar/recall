@@ -579,6 +579,45 @@ def rooms_cmd(
     typer.echo(f"{len(found)} room(s)" if found else "no rooms yet; `recall rooms --create claude` makes one")
 
 
+@app.command(name="accounts")
+def accounts_cmd(
+    add: Annotated[str | None, typer.Option("--add", help="Give this user id (the sign-in's `sub`) a recall of its own.")] = None,
+    note: Annotated[str | None, typer.Option("--note", help="Who the new account is, for your own list.")] = None,
+    remove: Annotated[str | None, typer.Option("--remove", help="Take this user id out and delete everything in its recall.")] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Confirm --remove.")] = False,
+) -> None:
+    """Accounts: other sign-ins, each with a recall of its own (its own database, memory tools only)."""
+    from . import accounts
+
+    settings = config.load()
+    if add and remove:
+        raise SystemExit("--add or --remove, not both")
+    if add:
+        try:
+            account, report = accounts.add(settings, add, note)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        typer.echo(report)
+        typer.echo(f"{account.subject} can sign in now; their recall is the database {account.database}")
+        return
+    if remove:
+        if not yes:
+            raise SystemExit(f"this deletes everything in {remove}'s recall; run again with --yes")
+        try:
+            gone = accounts.remove(settings, remove)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        typer.echo(f"removed {gone.subject} and dropped {gone.database}" if gone else f"no account {remove}")
+        return
+    found = accounts.listing(settings)
+    for a in found:
+        when = a.get("created_at")
+        typer.echo(f"{a['subject']:<36} {a['database']}  {when:%Y-%m-%d}  {a.get('note') or ''}".rstrip()
+                   if when else f"{a['subject']:<36} {a['database']}  {a.get('note') or ''}".rstrip())
+    typer.echo(f"{len(found)} account(s)" if found else
+               "no accounts yet; `recall accounts --add <user id>` adds one (the server logs the id of a sign-in it refuses)")
+
+
 def main() -> None:
     try:
         app()

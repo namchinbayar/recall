@@ -162,7 +162,7 @@ def test_a_session_folder_is_shown_from_the_home_folder(folder, shown):
 
 def test_me_says_who_is_signed_in_and_needs_no_particular_permission(http):
     resp = http.get("/api/v1/me", headers=bearer(scope="recall:read offline_access"))
-    assert resp.json() == {"user": ME, "scopes": ["recall:read"]}
+    assert resp.json() == {"user": ME, "scopes": ["recall:read"], "role": "owner"}
 
 
 def test_search_passes_the_question_and_its_options(http, calls):

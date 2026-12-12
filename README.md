@@ -865,7 +865,8 @@ registers the apps and issues access tokens; recall issues nothing and stores no
 client secrets. For every request it checks the token's signature against the
 authorization server's published keys, the issuer, the audience (the public
 address), the expiry, and that the signed-in user is listed in
-`RECALL_ONLINE_SUBJECTS`. A valid token for any other user is refused. Each token
+`RECALL_ONLINE_SUBJECTS` or has an [account](#accounts). A valid token for any other
+user is refused. Each token
 must also carry the three permissions `recall:read`, `recall:write` and
 `recall:forget`; every tool checks its own again.
 
@@ -904,6 +905,35 @@ At the authorization server: an MCP server whose URL is exactly
 and client registration (CIMD, DCR) switched on so apps can register themselves.
 Keep sign-up closed; the allow-list is the second lock, not the only one.
 
+### Accounts
+
+Someone else (or a second sign-in of your own, to try it) can have a recall of their own
+on the same server. Once they have signed in at the authorization server, the server logs
+their user id when it refuses them; add it:
+
+```bash
+recall accounts --add <user id> --note "who this is"   # makes their database and its indexes
+recall accounts                                        # who has one
+recall accounts --remove <user id> --yes               # takes them out and drops their database
+```
+
+- Each account is its own database on the same cluster, `recall_u_<12 hex of the user
+  id's SHA-256>`, with the same collections and indexes. Every request from that sign-in
+  reads and writes only there, and searches nothing else (not `RECALL_READ_DBS`). Your
+  tools see nothing of theirs.
+- An account gets the memory tools: `search`, `remember`, `forget`, `feedback`,
+  `list_memories`, `list_sources`, `save_note`, its own rooms, and the `setup_memory`
+  and `what_do_you_know` prompts. Everything about your machine and life stays yours:
+  profile, catch-up, open items, events, metrics, the vault and `/serve`.
+- In the app it sees home, search, memories and sources; `DELETE /api/v1/me` with
+  `{"confirm": "DELETE"}` deletes its own account and everything in it.
+- `RECALL_MEMBER_DAILY_CALLS` caps the calls an account makes per day (UTC); `0`, the
+  default, means no cap. Its searches and saves use your Voyage key.
+- The registry is the `accounts` collection in your database. A lookup is reused for 30
+  seconds, so a removed account can go on for that long. The database user needs to
+  create and drop databases (Atlas: `readWriteAnyDatabase`), and every account's
+  database adds two Atlas Search indexes to the cluster.
+
 ### Web API (for the recall app)
 
 The same server answers a small JSON API under `/api/v1` (`src/recall/api.py`), which
@@ -912,7 +942,8 @@ token, checked exactly as for MCP, and each route needs its permission.
 
 | Route | Permission | What it returns or does |
 |---|---|---|
-| `GET /me` | any | who is signed in |
+| `GET /me` | any | who is signed in, and `role`: `owner`, or `member` for an [account](#accounts) |
+| `DELETE /me` `{confirm: "DELETE"}` | forget | an account deletes itself and everything in it (never the owner's) |
 | `GET /status` | read | counts: memories, learned, retired, exchanges waiting |
 | `GET /search?q=&limit=&tags=&events=1&full=1` | read | hits with kind, score, date and an excerpt |
 | `POST /search` `{q, limit, tags, events, full}` | read | the same search; the question stays out of request logs |
