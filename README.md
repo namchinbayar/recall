@@ -207,6 +207,13 @@ request and tool), unverified caveats and ideas drop out after a week; the app's
 and `recall open --all` keep showing them. An item keeps its kind for as long as its note
 lists it.
 
+An item's id comes from its note and its words, so a note that is rewritten (its session went
+on, or the notes were rewritten in bulk) gives a reworded item a new id. A closure stays with
+the item anyway: before each settling pass, a closure whose item its note no longer lists goes
+to the open item of the same note that reads most like it, when the two share at least 60% of
+their words (in order or not). Nothing is asked of a model. The old closure stays, marked as
+carried, so `recall open --reopen` on the new id keeps the item open.
+
 ```bash
 recall open                        # what is open now, by session, each item with its kind and id
 recall open --kind step            # only what needs you (step, todo, waiting, check or idea)
