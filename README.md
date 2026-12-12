@@ -276,6 +276,32 @@ systemctl --user daemon-reload
 systemctl --user enable --now recall-doctor.service
 ```
 
+### Notes that grew too long
+
+A note kept by assistants only grows: each session adds what it did and little is taken
+out, so a Claude Code memory file can reach 78 KB of current facts mixed with superseded
+steps, and search answers from the stale parts as readily as from the current ones.
+`recall doctor` warns (never alerts) about every note past `RECALL_NOTE_MAX_KB` (default 40;
+0 turns the warning off). A note here is a synced file tagged `memory-note`, a saved note
+(`note:...`) or a session note (`session:...`); saved pages, files added by hand and synced
+configs are never flagged or condensed.
+
+```bash
+recall condense --list                       # the notes past the limit, and the originals kept
+recall condense <source> --dry-run           # its size and the estimated cost
+recall condense <source>                     # shorten it with the model
+recall condense --restore <source>           # put the original back
+```
+
+`recall condense` asks the model (the `recall learn` setting: `RECALL_LEARN_MODEL`, else
+`RECALL_SUMMARY_MODEL`, else `RECALL_MODEL`) to keep every lasting fact, decision and current
+state and to drop history and repeats, aiming for a third of the note and at most half the
+limit. An answer that is hardly shorter, empty, or looks like it holds a secret is refused and
+nothing changes. The original moves whole to the `originals` collection, where no search
+looks; condensing the same note again keeps the first original. A synced file keeps its sync
+hash, so `recall sync` leaves the condensed text alone until the file itself changes; then the
+whole file is saved again and the doctor warns again. The file on disk is never touched.
+
 ## Search quality
 
 `recall eval` answers "did that change make search better or worse?". It reads a question
@@ -571,6 +597,7 @@ by the main instance, so turn those off for the profile.
 - `sessions.py` turns quiet Claude Code transcripts into session notes;
   `learn.py` turns quiet Hermes conversations into facts, a note and the
   profile; `doctor.py` runs the health checks and decides when to alert;
+  `condense.py` finds notes that grew too long and shortens one, keeping the original;
   `serve.py` answers context requests on a local socket.
 - `search.py` retrieves 60+ candidates with `$rankFusion` over Atlas Vector
   Search (meaning) and Atlas Search full text on `title` and `text` (exact

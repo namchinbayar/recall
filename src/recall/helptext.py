@@ -19,6 +19,8 @@ SAVE THINGS
   recall learn [--since 30d] [--dry-run]           read quiet Hermes conversations: keep lasting facts,
                                                    retire the ones they replace, write a record, keep
                                                    the profile current (recall-learn.service)
+  recall condense <source> [--dry-run]             shorten a note that grew too long, with the model;
+                  [--list] [--restore]             the original is kept (--restore puts it back)
   recall learned [--retired] [--profile]           what was learned, what was retired, the profile;
                                                    --restore <id> brings a retired memory back
 
