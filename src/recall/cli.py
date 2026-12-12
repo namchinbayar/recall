@@ -542,6 +542,61 @@ def rm(source: Annotated[str, typer.Argument(help="Exact source id from `recall 
     typer.echo(f"removed {n} chunk(s)")
 
 
+@app.command(name="condense")
+def condense_cmd(
+    source: Annotated[str | None, typer.Argument(help="The note to shorten: its id from `recall list` or `--list`.")] = None,
+    show_list: Annotated[bool, typer.Option("--list", help="List the notes past the size limit, and the originals kept.")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", "-n", help="Show the note's size and the estimated cost; change nothing.")] = False,
+    restore: Annotated[bool, typer.Option("--restore", help="Put the note's original back.")] = False,
+    max_kb: Annotated[int | None, typer.Option("--max-kb", help="Size limit in KB (default RECALL_NOTE_MAX_KB, else 40).")] = None,
+) -> None:
+    """Shorten one note that grew too long, with the model. The original is kept; --restore brings it back."""
+    from . import condense, learn
+
+    settings = config.load()
+    limit = condense.max_kb() if max_kb is None else max_kb
+    if show_list or not source:
+        big = condense.oversized(settings, limit) if limit else []
+        typer.echo(f"{len(big)} note(s) past {limit} KB" + (":" if big else "") if limit else "the size limit is off (RECALL_NOTE_MAX_KB=0)")
+        for s in big:
+            typer.echo(f"  {s.kb:>4} KB  {s.title}")
+            typer.secho(f"           {s.source}", fg="bright_black")
+        rows = condense.kept(settings)
+        if rows:
+            typer.echo(f"{len(rows)} original(s) kept (`recall condense --restore <id>` puts one back):")
+            for r in rows:
+                when = f"{r['at'].astimezone():%Y-%m-%d}" if r.get("at") else "?"
+                typer.echo(f"  {when}  {round((r.get('chars') or 0) / 1000):>4} KB  {r['title']}")
+                typer.secho(f"                  {r['_id']}", fg="bright_black")
+        return
+    if restore:
+        n = condense.restore(settings, source)
+        typer.echo(f"restored the original of {source} ({n} chunk(s))" if n else f"no original kept for {source}")
+        return
+    model = learn.model_name()
+    if dry_run:
+        docs = list(db.chunks(settings).find({"source": source}, {"text": 1, "chunk_index": 1, "tags": 1}))
+        if not docs:
+            raise SystemExit(f"nothing stored under {source}")
+        text = condense.text_of(docs)
+        tokens = (len(text) + len(condense.SYSTEM)) // 4
+        price = learn.PRICES.get(model)
+        target = condense.target_chars(len(text), limit)
+        cost = "" if price is None else f", about ${(tokens * price[0] + target / 4 * price[1]) / 1e6:.2f} on {model}"
+        note = "" if condense.is_note(source, docs[0].get("tags")) else " (not a note: it would be refused)"
+        typer.echo(f"dry run: {source} is {len(text):,} characters in {len(docs)} chunk(s){note}; "
+                   f"it would be condensed to about {target:,} (about {tokens:,} tokens in{cost})")
+        return
+    ask, usage, model = learn.make_learner()
+    try:
+        done = condense.condense(settings, source, ask, model, limit)
+    except (LookupError, ValueError, learn.Declined) as exc:
+        raise SystemExit(str(exc)) from None
+    typer.echo(f"condensed {source}: {done.before:,} -> {done.after:,} characters, {done.chunks} chunk(s) "
+               f"({usage['input']:,} tokens in, {usage['output']:,} out, {model}); "
+               f"`recall condense --restore {source}` brings the original back")
+
+
 @app.command()
 def remember(
     fact: Annotated[str, typer.Argument(help="One standalone sentence.")],
