@@ -225,7 +225,8 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
             label = h.title
         when = f", {day}" if day and day not in label else ""
         clip = ' '.join(excerpt(text, q, max_chars).split())
-        lines.append(f"- {label}{when}: {clip}")
+        memory_id = f" [{h.source}]" if "memory" in h.tags and h.source.startswith("memory:") else ""
+        lines.append(f"- {label}{when}{memory_id}: {clip}")
         items.append({"label": label, "date": day or None, "source": h.source, "text": clip, "score": round(h.score, 3)})
     return {"ok": True, "count": len(keep), "text": "\n".join(lines), "scores": [round(h.score, 3) for h, _ in keep],
             "ids": [hit_id(h) for h, _ in keep], "items": items, "queries": asked}

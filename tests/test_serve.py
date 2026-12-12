@@ -187,11 +187,16 @@ def test_serve_listens_on_a_plain_socket_too(server):
     assert plain.name == "recall-plain.sock" and plain.stat().st_mode & 0o777 == 0o600
 
 
-def test_context_says_which_memories_were_learned():
-    facts = lambda *a, **kw: [hit("Sam's terminal is WezTerm", "Sam's terminal is WezTerm.", 0.9, ["hermes", "learned", "memory"], day=12),
-                              hit("Sam runs niri", "Sam runs niri.", 0.8, ["memory"], day=10)]
-    text = serve.context(None, {"query": "which terminal"}, facts)["text"]
-    assert text == "- learned from a chat, 2026-11-12: Sam's terminal is WezTerm.\n- memory, 2026-11-10: Sam runs niri."
+def test_context_names_learned_and_explicit_memories_with_their_correctable_ids():
+    learned = hit("Terminal", "Sam's terminal is WezTerm.", 0.9, ["hermes", "learned", "memory"], day=12)
+    saved = hit("Desktop", "Sam runs niri.", 0.8, ["memory"], day=10)
+    learned.source, saved.source = "memory:0123456789ab", "memory:abcdef012345"
+    result = serve.context(None, {"query": "which terminal"}, lambda *a, **kw: [learned, saved])
+    assert result["text"].splitlines() == [
+        "- learned from a chat, 2026-11-12 [memory:0123456789ab]: Sam's terminal is WezTerm.",
+        "- memory, 2026-11-10 [memory:abcdef012345]: Sam runs niri.",
+    ]
+    assert result["ids"] == [f"{learned.source}#0", f"{saved.source}#0"]
 
 
 def test_turn_keeps_a_whole_exchange_but_not_one_with_a_secret():

@@ -241,8 +241,9 @@ class RecallMemoryProvider(MemoryProvider):
                  "recall reads each conversation after it goes quiet and keeps the lasting facts by itself, so "
                  "routine things need no saving. Use the recall tools (search, remember, save_note) to look "
                  "further, or to keep something they explicitly ask you to keep where their other assistants will "
-                 "find it. When they say a recalled fact is wrong, replace it: forget the memory, then remember "
-                 "the correct one.")
+                 "find it. When they correct a stored memory, use its memory: ID from the excerpt, or look "
+                 "it up with search. If remember accepts replaces, pass that ID with the corrected fact. "
+                 "With an older tool, save the correction successfully before forgetting the superseded memory.")
         if self._profile:
             block += ("\n\n## What recall knows about the user\n"
                       "A profile recall keeps from their assistants' notes and from what they have said. "
