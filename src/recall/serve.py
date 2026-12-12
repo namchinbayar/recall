@@ -194,21 +194,19 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
         return empty
 
     def run(q: str) -> list[search.Hit]:
-        return (find or search.search)(
-            settings, q, limit=limit * 2 + min(len(seen), limit) + (limit if away else 0),
-            include_events=bool(req.get("include_events")),
-            pool=POOL, exclude_tags=sorted(skip), cap=2,
+        # Search has already ranked the pool. Apply conversation exclusions before
+        # choosing each query's best hit or spending either excerpt slot for a source.
+        ranked = (find or search.search)(
+            settings, q, limit=POOL, pool=POOL, include_events=bool(req.get("include_events")),
+            exclude_tags=sorted(skip), cap=None,
         )
+        return [h for h in ranked if h.score >= min_score and skip.isdisjoint(h.tags)
+                and not (session and h.session == session)
+                and hit_id(h) not in seen and not h.source.startswith(away)]
 
     keep, per_source = [], {}
     for h, q in _find_each(run, asked):     # best first; at most two excerpts from one source
-        if h.score < min_score or skip & set(h.tags) or per_source.get(h.source, 0) >= 2:
-            continue
-        if session and h.session == session:    # the asking conversation's own earlier turns
-            continue
-        if hit_id(h) in seen:                   # already in front of this conversation
-            continue
-        if away and h.source.startswith(away):  # material the caller has at hand
+        if per_source.get(h.source, 0) >= 2:
             continue
         per_source[h.source] = per_source.get(h.source, 0) + 1
         keep.append((h, q))
