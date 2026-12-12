@@ -656,13 +656,16 @@ async function search({ params, paint, live }) {
 	box.addEventListener("change", go);
 	const results = el("div", {});
 
+	const suggestions = el("div", { "aria-live": "polite" });
 	paint(page("search", "blue", null,
 		el("form", { class: "search-form", role: "search", onsubmit: (event) => { event.preventDefault(); go(); } },
 			el("label", { class: "sr", for: "q" }, "Search recall"),
 			input,
 			el("button", { type: "submit", "aria-label": "Find" }, arrow())),
 		el("label", { class: "check" }, box, "Include alerts and chats"),
+		suggestions,
 		results));
+	asYouType(input, suggestions, results, q, events, live, go);
 	if (!q) return input.focus();
 
 	results.replaceChildren(wait());
@@ -687,6 +690,40 @@ async function search({ params, paint, live }) {
 	} catch (error) {
 		if (!(error instanceof SignedOut) && live()) results.replaceChildren(problem(error));
 	}
+}
+
+/** Matches while typing, from titles and whole words only (no meaning search, so they cost nothing).
+ * They show once typing pauses and hide the last results; Enter still runs the full search. */
+function asYouType(input, box, results, searched, events, live, go) {
+	let timer = 0;
+	let asked = 0;
+	const words = () => input.value.split(/\s+/).filter(Boolean).join(" ");
+	const clear = () => { box.replaceChildren(); results.hidden = false; };
+	input.addEventListener("input", () => {
+		clearTimeout(timer);
+		const q = words();
+		if (q.length < 3 || q === searched) return clear();
+		timer = setTimeout(async () => {
+			const mine = ++asked;
+			try {
+				const { hits = [] } = await api("/suggest", { method: "POST", body: { q, limit: 8, events } });
+				if (mine !== asked || !live() || words() !== q) return;
+				results.hidden = true;
+				box.replaceChildren(el("div", { class: "list" },
+					el("button", { type: "button", class: "row hit suggest-all", onclick: go },
+						el("div", { class: "row-title" }, `Search by meaning for \u201C${q}\u201D`)),
+					el("p", { class: "label" }, hits.length ? "Matches as you type" : "No titles start with that yet"),
+					hits.map((hit) =>
+						el("a", { class: "row hit hit-link", href: itemHref(hit.source) },
+							el("div", { class: "row-meta" },
+								el("span", { class: `label kind-${kindOf(hit.kind)}` }, [kindName(hit.kind), day(hit.at)].filter(Boolean).join(" · "))),
+							el("div", { class: "row-title" }, hit.title || "Untitled"),
+							el("div", { class: "row-text clamp-1" }, plain(hit.text))))));
+			} catch {
+				// A convenience only: when it fails, the full search still works.
+			}
+		}, 220);
+	});
 }
 
 /** A stroke icon drawn from one path; decoration only, so screen readers skip it. */

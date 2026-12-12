@@ -50,6 +50,7 @@ def calls(monkeypatch):
         monkeypatch.setattr(api, name, call)
 
     fake("do_search", lambda q, *rest: {"query": q, "hits": []})
+    fake("do_suggest", lambda q, *rest: {"query": q, "hits": []})
     fake("do_memories", {"memories": []})
     fake("do_remember", {"id": MEMORY})
     fake("do_feedback", lambda source, helpful, *rest: {"source": source, "value": 0.2, "judgements": 1})
@@ -72,7 +73,7 @@ def calls(monkeypatch):
 
 EVERY_ROUTE = [
     ("GET", "/api/v1/me"), ("GET", "/api/v1/status"), ("GET", "/api/v1/search?q=x"), ("POST", "/api/v1/search"),
-    ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
+    ("POST", "/api/v1/suggest"), ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
     ("GET", "/api/v1/retired"), ("POST", f"/api/v1/retired/{MEMORY}/restore"), ("POST", "/api/v1/notes"),
     ("GET", "/api/v1/sources"), ("GET", "/api/v1/source?id=note:abc"), ("GET", "/api/v1/events"),
     ("GET", "/api/v1/events/counts"), ("GET", "/api/v1/profile"),
@@ -120,6 +121,7 @@ def test_a_wrong_scheme_or_an_empty_token_is_refused(http, calls):
 @pytest.mark.parametrize("method, path, scope", [
     ("GET", "/api/v1/search?q=x", "recall:write recall:forget"),          # reading needs recall:read
     ("POST", "/api/v1/search", "recall:write recall:forget"),
+    ("POST", "/api/v1/suggest", "recall:write recall:forget"),
     ("POST", "/api/v1/memories", "recall:read recall:forget"),            # saving needs recall:write
     ("POST", "/api/v1/notes", "recall:read"),
     ("POST", f"/api/v1/retired/{MEMORY}/restore", "recall:read"),
@@ -149,6 +151,21 @@ def test_search_takes_the_question_in_the_body_too(http, calls):
 ])
 def test_search_in_the_body_refuses_what_it_cannot_use(http, calls, body, status):
     assert http.post("/api/v1/search", json=body, headers=bearer()).status_code == status
+    assert calls == []
+
+
+def test_suggest_takes_the_typed_words_in_the_body(http, calls):
+    resp = http.post("/api/v1/suggest", json={"q": "  tails   pol", "limit": 99, "events": True}, headers=bearer())
+    assert resp.status_code == 200 and resp.json() == {"query": "tails pol", "hits": []}
+    assert http.post("/api/v1/suggest", json={"q": "ta"}, headers=bearer()).status_code == 200
+    assert calls == [("do_suggest", "tails pol", 20, True), ("do_suggest", "ta", 8, False)]
+
+
+@pytest.mark.parametrize("body, status", [
+    ({}, 400), ({"q": "   "}, 400), ({"q": "x" * 1001}, 413), ({"q": "x", "limit": "many"}, 400), ({"q": "x", "limit": True}, 400),
+])
+def test_suggest_refuses_what_it_cannot_use(http, calls, body, status):
+    assert http.post("/api/v1/suggest", json=body, headers=bearer()).status_code == status
     assert calls == []
 
 

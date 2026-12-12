@@ -95,3 +95,12 @@ def test_init_indexes_one_account_per_sign_in(monkeypatch, registry):
     assert registry["accounts"].created == [([("subject", 1)], {"unique": True})]
     assert registry["usage"].created == [([("subject", 1), ("day", 1)], {"unique": True})]
     assert registry["room_invites"].created == [([("hash", 1)], {"unique": True})]
+
+
+def test_a_title_mapped_to_two_types_is_current_only_with_both():
+    from recall import db
+    old = {"mappings": {"fields": {"title": {"type": "string"}, "text": {"type": "string"},
+                                   "tags": {"type": "token"}, "created_at": {"type": "date"}}}}
+    assert not db._covers(old, db.TEXT_INDEX)                  # no autocomplete yet: `recall init` updates it
+    assert db._covers(db.TEXT_INDEX, db.TEXT_INDEX)
+    assert db._covers(db.TEXT_INDEX, old)                      # a newer index still covers the older definition

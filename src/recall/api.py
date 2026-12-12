@@ -190,6 +190,12 @@ def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> 
     return out
 
 
+def do_suggest(q: str, limit: int, events: bool) -> dict:
+    """Matches for words still being typed: the text index only, so it is quick and costs nothing per call."""
+    hits = search.suggest(mcp_server._settings(), q, limit=limit, include_events=events)
+    return {"query": q, "hits": [hit_json(h, q, False) for h in hits]}
+
+
 def do_memories(limit: int, learned_only: bool) -> dict:
     settings = mcp_server._settings()
     if not learned_only:
@@ -433,6 +439,15 @@ def register(server, verifier) -> None:
             raise Refused(400, "limit must be a number")
         return await run(do_search, question(body.get("q")), min(max(limit, 1), 20), _tags(body.get("tags")),
                          body.get("events") is True, body.get("full") is True)
+
+    @route("/suggest", "POST", READ)
+    async def suggest_quietly(request: Request) -> dict:
+        """As-you-type matches, with what was typed in the body like /search."""
+        body = await _body(request)
+        limit = body.get("limit", search.SUGGEST_LIMIT)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise Refused(400, "limit must be a number")
+        return await run(do_suggest, question(body.get("q")), min(max(limit, 1), 20), body.get("events") is True)
 
     @route("/memories", "GET", READ)
     async def memories(request: Request) -> dict:

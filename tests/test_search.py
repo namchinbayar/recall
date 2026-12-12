@@ -452,3 +452,37 @@ def test_rerank_backend_setting(monkeypatch):
     monkeypatch.setenv("RECALL_RERANK_BACKEND", "cohere")
     with pytest.raises(SystemExit):
         config.load()
+
+
+def test_suggest_uses_the_text_index_only_and_keeps_the_vault_out():
+    stage = search.suggest_stage(SETTINGS, "tailsc pol", False)["$search"]
+    assert stage["index"] == SETTINGS.text_index_name
+    should = stage["compound"]["should"]
+    assert should[0]["autocomplete"]["path"] == "title" and should[0]["autocomplete"]["fuzzy"]["maxEdits"] == 1
+    assert {"text": {"query": "tailsc", "path": "text"}} in should          # the finished words, anywhere
+    excluded = stage["compound"]["mustNot"][0]["in"]["value"]
+    assert "vault" in excluded
+
+
+def test_suggest_allows_no_typo_in_a_short_word():
+    should = search.suggest_stage(SETTINGS, "ta", True)["$search"]["compound"]["should"]
+    assert "fuzzy" not in should[0]["autocomplete"] and len(should) == 3
+
+
+def test_suggest_waits_for_three_letters(monkeypatch):
+    monkeypatch.setattr(search.db, "search_collections", lambda s: (_ for _ in ()).throw(AssertionError("no query")))
+    assert search.suggest(SETTINGS, " ta ") == []
+
+
+def test_suggest_keeps_one_chunk_per_source_best_first(monkeypatch):
+    rows = [dict(source="a", title="A", chunk_index=i, text="", score=s, tags=[]) for i, s in enumerate((1.0, 3.0))]
+    rows.append(dict(source="b", title="B", chunk_index=0, text="", score=2.0, tags=[]))
+
+    class Coll:
+        def aggregate(self, pipeline):
+            assert "$search" in pipeline[0] and not any("$vectorSearch" in st for st in pipeline)
+            return [dict(r) for r in rows]
+
+    monkeypatch.setattr(search.db, "search_collections", lambda s: [Coll()])
+    hits = search.suggest(SETTINGS, "alg")
+    assert [(h.source, h.score) for h in hits] == [("a", 3.0), ("b", 2.0)]

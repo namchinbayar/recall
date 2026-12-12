@@ -99,7 +99,13 @@ def state(settings: Settings) -> Collection:
 
 
 TEXT_INDEX = {"mappings": {"dynamic": False, "fields": {
-    "title": {"type": "string"},
+    # Titles are also indexed for autocomplete, so the apps can suggest as he types (search.suggest).
+    # Only titles: autocomplete on the full text would grow the search process's memory, which is
+    # what pushed the cluster to a bigger tier on 2026-12-02.
+    "title": [
+        {"type": "string"},
+        {"type": "autocomplete", "tokenization": "edgeGram", "minGrams": 2, "maxGrams": 15, "foldDiacritics": True},
+    ],
     "text": {"type": "string"},
     "tags": {"type": "token"},
     "created_at": {"type": "date"},     # time words in a query ("last week") filter on it
@@ -123,7 +129,13 @@ def _covers(current: dict | None, wanted: dict) -> bool:
         have = {(f.get("type"), f.get("path")) for f in current.get("fields", [])}
         return all((f["type"], f["path"]) in have for f in wanted["fields"])
     have = current.get("mappings", {}).get("fields", {})
-    return all(have.get(k, {}).get("type") == v["type"] for k, v in wanted["mappings"]["fields"].items())
+
+    def types(spec: dict | list | None) -> set[str]:
+        """A field maps to one type or to a list of them (a title is both string and autocomplete)."""
+        specs = spec if isinstance(spec, list) else [spec or {}]
+        return {s.get("type") for s in specs}
+
+    return all(types(v) <= types(have.get(k)) for k, v in wanted["mappings"]["fields"].items())
 
 
 # The plain indexes on chunks, as (keys, options). `recall init` creates them and `recall doctor`
