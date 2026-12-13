@@ -243,6 +243,24 @@ def check_feedback(settings: Settings, now: datetime) -> Check:
                  f"`recall remember --replaces`, or `recall learned`)", warn=True)
 
 
+def check_note_sizes(settings: Settings) -> Check | None:
+    """Notes past RECALL_NOTE_MAX_KB: shown so someone condenses them, never alerted. Skipped when 0."""
+    from . import condense
+
+    limit = condense.max_kb()
+    if not limit:
+        return None
+    try:
+        big = condense.oversized(settings, limit)
+    except Exception as exc:
+        return Check("note sizes", False, f"cannot measure them ({type(exc).__name__})", warn=True)
+    if not big:
+        return Check("note sizes", True, f"none past {limit} KB")
+    named = ", ".join(f"{s.title} ({s.kb} KB)" for s in big[:3]) + (f" and {len(big) - 3} more" if len(big) > 3 else "")
+    hint = f"`recall condense {big[0].source}`" if len(big) == 1 else "`recall condense --list`"
+    return Check("note sizes", False, f"past {limit} KB: {named} (shorten with {hint})", warn=True)
+
+
 def run(settings: Settings, restarts: dict | None = None, now: datetime | None = None) -> tuple[list[Check], dict]:
     """All checks, plus the restart counts to hand to the next run."""
     now = now or datetime.now(timezone.utc)
@@ -252,6 +270,7 @@ def run(settings: Settings, restarts: dict | None = None, now: datetime | None =
     if atlas.ok:  # the rest of the database checks would only repeat the same failure
         checks += [check_indexes(settings), check_plain_indexes(settings),
                    check_metrics(settings, now), check_events(settings, now), check_feedback(settings, now)]
+        checks += [c for c in (check_note_sizes(settings),) if c]
     checks += [check_embeddings(settings), check_spool(now), check_vault_key()]
     checks += [c for c in (check_assistant(), check_online()) if c]
     return checks, counts

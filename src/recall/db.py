@@ -50,6 +50,12 @@ def retired(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["retired"]
 
 
+def originals(settings: Settings) -> Collection:
+    """The notes `recall condense` shortened, as they were before: moved here whole, so no search
+    finds them and `recall condense --restore` can move them back."""
+    return client(settings)[settings.db_name]["originals"]
+
+
 def open_items(settings: Settings) -> Collection:
     """Which "Still open" items of session notes were settled, and which notes were looked at
     for that (openitems.py). The notes themselves stay as they were written."""
