@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from recall import accounts, api, cli, config, db, mcp_server, online
+from recall import accounts, api, cli, config, db, mcp_server, online, rooms
 
 URL = "https://recall.example/mcp"
 ISSUER = "https://auth.example/v1/apps/P123"
@@ -110,9 +110,14 @@ def test_removing_drops_only_a_members_database(monkeypatch):
     monkeypatch.setattr(db, "usage", lambda s: usage)
     monkeypatch.setattr(db, "client", lambda s: type("C", (), {"drop_database": lambda self, name: dropped.append(name)})())
     monkeypatch.setattr(accounts, "find", lambda o, s: MEMBER if s == MEMBER_ID else None)
+    monkeypatch.setattr(accounts, "listing", lambda o: [{"subject": MEMBER_ID, "database": MEMBER.database},
+                                                       {"subject": "U-b", "database": "recall_u_bbbbbbbbbbbb"}])
+    cleaned = []
+    monkeypatch.setattr(rooms, "forget_account", lambda o, gone, others: cleaned.append((gone, others)))
     assert accounts.remove(OWNER, "U-nobody") is None and dropped == []
     assert accounts.remove(OWNER, MEMBER_ID) == MEMBER
     assert dropped == [MEMBER.database] and registry.rows == [] and usage.rows == []
+    assert cleaned == [(MEMBER.database, ["recall_u_bbbbbbbbbbbb"])]      # out of every room it had joined
     monkeypatch.setattr(accounts, "find", lambda o, s: accounts.Account(s, "recall"))
     with pytest.raises(ValueError, match="not a member"):
         accounts.remove(OWNER, "U-odd")

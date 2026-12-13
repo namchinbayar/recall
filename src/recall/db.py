@@ -77,6 +77,12 @@ def rooms(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["rooms"]
 
 
+def room_invites(settings: Settings) -> Collection:
+    """Invite codes to rooms, by SHA-256 only (rooms.invite). The owner's database only, so any
+    account can find a code wherever its room lives."""
+    return client(settings)[settings.db_name]["room_invites"]
+
+
 def accounts(settings: Settings) -> Collection:
     """Members with a recall of their own, each in its own database (accounts.py). The owner's database only."""
     return client(settings)[settings.db_name]["accounts"]
@@ -157,6 +163,7 @@ def ensure_indexes(settings: Settings) -> str:
     source_scores(settings).create_index([("source", 1)], unique=True)     # search reads it by source
     accounts(settings).create_index([("subject", 1)], unique=True)          # one account per sign-in
     usage(settings).create_index([("subject", 1), ("day", 1)], unique=True)
+    room_invites(settings).create_index([("hash", 1)], unique=True)
     status = [f"created plain index '{name}'" for name in new]
     kept = len(PLAIN_INDEXES) - len(new)
     if kept:

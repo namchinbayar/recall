@@ -38,8 +38,9 @@ When a stored memory turns out to be wrong or out of date, call remember with th
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
 When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
 source id, so later searches lean on it a little more or less. \
-Rooms (list_rooms) are shared pools apart from their own memory: pass room= to search, remember \
-and list_memories only when they or your instructions name a room. \
+Rooms (list_rooms) are shared pools apart from their own memory, some shared with other people's \
+recall: pass room= to search, remember and list_memories only when they or your instructions \
+name a room. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
@@ -312,14 +313,83 @@ def create_room(
 
 @tool(READ_SCOPE, title="List rooms", annotations=READ)
 def list_rooms() -> str:
-    """Every room, with what it is for and how many memories it holds."""
+    """Every room, with what it is for and how many memories it holds; rooms shared with this
+    account by another say so, and rooms this account shares say with how many."""
     from . import rooms
 
     found = rooms.listing(_settings())
     if not found:
         return "no rooms yet; create_room makes one"
-    return "\n".join(f"{r['name']}  {r['memories']} memor{'y' if r['memories'] == 1 else 'ies'}"
-                     + (f"  {r['purpose']}" if r.get("purpose") else "") for r in found)
+    return "\n".join(
+        f"{r['name']}  {r['memories']} memor{'y' if r['memories'] == 1 else 'ies'}"
+        + ("  (shared with you)" if r.get("shared") else "")
+        + (f"  (shared with {r['members']} other account{'s' if r['members'] != 1 else ''})" if r.get("members") else "")
+        + (f"  {r['purpose']}" if r.get("purpose") else "") for r in found)
+
+
+def _room_call(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@tool(WRITE_SCOPE, title="Invite to a room", annotations=ADD)
+def invite_to_room(room: Annotated[str, Field(description="One of this account's own rooms.")]) -> str:
+    """Make a single-use code, good for 7 days, that lets another recall account join one of this
+    account's rooms. Give the code to that person; they pass it to join_room."""
+    from . import rooms
+
+    access = get_access_token()
+    code, expires = _room_call(rooms.invite, _settings(), _owner_settings(), room,
+                               access.subject if access else "local")
+    return (f"invite code for room '{rooms.check_name(room)}': {code}\n"
+            f"It works once, until {expires:%Y-%m-%d %H:%M} UTC. The other account runs join_room with it.")
+
+
+@tool(WRITE_SCOPE, title="Join a room", annotations=ADD)
+def join_room(
+    code: Annotated[str, Field(description="The invite code, rinv_...")],
+    as_name: Annotated[str | None, Field(description="The name to know the room by here, when its own name is taken.")] = None,
+) -> str:
+    """Join another account's room with the invite code they gave. Afterwards pass room= with its
+    name to search, remember and list_memories, as with any room."""
+    from . import rooms
+
+    name = _room_call(rooms.join, _settings(), _owner_settings(), code, as_name)
+    return f"joined; the room is '{name}' here"
+
+
+@tool(WRITE_SCOPE, title="Leave a room", annotations=ADD)
+def leave_room(room: Annotated[str, Field(description="A room another account shared with this one.")]) -> str:
+    """Leave a room another account shared. What was written there stays in it."""
+    from . import rooms
+
+    return (f"left room '{room}'" if _room_call(rooms.leave, _settings(), room)
+            else f"'{room}' is not a room shared with you")
+
+
+@tool(READ_SCOPE, title="Room members", annotations=READ)
+def room_members(room: Annotated[str, Field(description="One of this account's own rooms.")]) -> str:
+    """The other accounts that joined one of this account's rooms."""
+    from . import rooms
+
+    found = _room_call(rooms.members, _settings(), _owner_settings(), room)
+    if not found:
+        return f"no other account uses room '{room}'; invite_to_room makes a code"
+    return "\n".join(f"{m['who']}" + (f"  joined {m['joined_at']:%Y-%m-%d}" if m.get("joined_at") else "") for m in found)
+
+
+@tool(WRITE_SCOPE, title="Remove from a room", annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
+def remove_from_room(
+    room: Annotated[str, Field(description="One of this account's own rooms.")],
+    member: Annotated[str, Field(description="Who to take out, as room_members shows them: their user id, or owner.")],
+) -> str:
+    """Take another account out of one of this account's rooms. What they wrote there stays."""
+    from . import rooms
+
+    return (f"removed {member} from room '{room}'" if _room_call(rooms.remove_member, _settings(), _owner_settings(), room, member)
+            else f"{member} is not a member of room '{room}'")
 
 
 @tool(READ_SCOPE, title="List sources", annotations=READ)

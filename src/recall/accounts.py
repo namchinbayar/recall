@@ -80,7 +80,11 @@ def remove(owner: Settings, subject: str) -> Account | None:
         return None
     if not account.database.startswith(PREFIX):        # never drop anything that is not a member's
         raise ValueError(f"refusing to drop {account.database}: not a member's database")
+    from . import rooms
+
     db.client(owner).drop_database(account.database)
+    others = [a["database"] for a in listing(owner) if a.get("database") != account.database]
+    rooms.forget_account(owner, account.database, others)
     db.accounts(owner).delete_many({"subject": subject})
     db.usage(owner).delete_many({"subject": subject})
     return account

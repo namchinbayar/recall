@@ -619,22 +619,48 @@ def remember(
 def rooms_cmd(
     create: Annotated[str | None, typer.Option("--create", help="Make a room with this name.")] = None,
     purpose: Annotated[str | None, typer.Option("--purpose", help="What the new room is for.")] = None,
+    invite: Annotated[str | None, typer.Option("--invite", help="Make a code another account joins this room with.")] = None,
+    join: Annotated[str | None, typer.Option("--join", help="Join another account's room with its invite code.")] = None,
+    as_name: Annotated[str | None, typer.Option("--as", help="With --join: the name to know the room by here.")] = None,
+    leave: Annotated[str | None, typer.Option("--leave", help="Leave a room another account shared.")] = None,
+    members: Annotated[str | None, typer.Option("--members", help="Who else uses this room.")] = None,
+    remove_member: Annotated[str | None, typer.Option("--remove-member", help="With --room: take this account (user id, or owner) out.")] = None,
+    room: Annotated[str | None, typer.Option("--room", help="The room --remove-member works on.")] = None,
 ) -> None:
-    """Rooms: pools of memories apart from your own, which assistants share by naming them."""
+    """Rooms: pools of memories apart from your own, which assistants (and other accounts) share by naming them."""
     from . import rooms
 
     settings = config.load()
-    if create:
-        try:
+    try:
+        if create:
             made = rooms.create(settings, create, purpose, by="cli")
-        except ValueError as exc:
-            raise SystemExit(str(exc)) from None
-        typer.echo(f"room '{create}' created" if made else f"room '{create}' already exists")
-        return
-    found = rooms.listing(settings)
-    for r in found:
-        typer.echo(f"{r['name']:<16} {r['memories']:>5} memories  {r.get('purpose') or ''}".rstrip())
-    typer.echo(f"{len(found)} room(s)" if found else "no rooms yet; `recall rooms --create claude` makes one")
+            typer.echo(f"room '{create}' created" if made else f"room '{create}' already exists")
+        elif invite:
+            code, expires = rooms.invite(settings, settings, invite, by="cli")
+            typer.echo(f"{code}\nworks once, until {expires:%Y-%m-%d %H:%M} UTC: the other account joins with "
+                       f"join_room or `recall rooms --join <code>`")
+        elif join:
+            typer.echo(f"joined; the room is '{rooms.join(settings, settings, join, as_name)}' here")
+        elif leave:
+            typer.echo(f"left room '{leave}'" if rooms.leave(settings, leave) else f"'{leave}' is not a room shared with you")
+        elif members:
+            found = rooms.members(settings, settings, members)
+            for m in found:
+                typer.echo(f"{m['who']}" + (f"  joined {m['joined_at']:%Y-%m-%d}" if m.get("joined_at") else ""))
+            typer.echo(f"{len(found)} other account(s)")
+        elif remove_member:
+            if not room:
+                raise SystemExit("--remove-member needs --room")
+            done = rooms.remove_member(settings, settings, room, remove_member)
+            typer.echo(f"removed {remove_member} from '{room}'" if done else f"{remove_member} is not in '{room}'")
+        else:
+            found = rooms.listing(settings)
+            for r in found:
+                extra = " (shared with you)" if r.get("shared") else (f" (+{r['members']} accounts)" if r.get("members") else "")
+                typer.echo(f"{r['name']:<16} {r['memories']:>5} memories{extra}  {r.get('purpose') or ''}".rstrip())
+            typer.echo(f"{len(found)} room(s)" if found else "no rooms yet; `recall rooms --create claude` makes one")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 @app.command(name="accounts")
