@@ -116,7 +116,8 @@ def test_a_failing_key_lookup_refuses_instead_of_crashing(settings):
 async def test_online_offers_every_tool_except_the_local_only_one(settings):
     tools = {t.name for t in await online.build(settings, verifier(settings)).list_tools()}
     assert tools == {
-        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "list_sources",
+        "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "invite_to_room", "join_room", "leave_room",
+        "room_members", "remove_from_room", "list_sources",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
         "vault_list", "vault_get", "vault_save",

@@ -188,9 +188,16 @@ def _fmt_hits(hits: list[search.Hit], query: str = "", max_chars: int | None = N
     return head + "\n\n".join(out)
 
 
+ROOM_TOOLS = ("search_knowledge", "remember", "list_memories")
+
+
 def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
     """Execute a tool. Returns (content, is_error)."""
     try:
+        if args.get("room") and name in ROOM_TOOLS:
+            # A room another account shared lives on that account's database: work there, in it alone.
+            settings, room = rooms.place(settings, args["room"])
+            args = {**args, "room": room}
         if name == "search_knowledge":
             limit = int(args.get("limit") or 8)
             # A room is searched alone: its tag is the only filter, so nothing of the owner's comes along.

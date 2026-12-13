@@ -10,6 +10,7 @@ SAVE THINGS
   recall remember "..." [--tag t] [--replaces ID]  store one fact; --replaces retires the memory it
                                                    corrects (`learned --restore` brings it back)
   recall rooms [--create NAME] [--purpose "..."]   shared pools of memories, apart from your own
+               [--invite NAME | --join CODE]      share one with another account, or join theirs
   recall accounts [--add ID] [--remove ID --yes]  other sign-ins, each with a recall of its own
   recall sync [--dry-run] [--prune]                save new and changed files from sync.toml,
                                                    remove deleted ones (recall-sync.service loops it)

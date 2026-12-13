@@ -298,9 +298,14 @@ class JwtVerifier:
         return await anyio.to_thread.run_sync(self.check, token)
 
 
+# Sharing rooms between accounts (rooms.py): for people's own sign-ins, never an agent key.
+ROOM_SHARING = ("invite_to_room", "join_room", "leave_room", "room_members", "remove_from_room")
+
+
 def owner_only(fn: Callable[..., str], scope: str) -> bool:
-    """Tools an agent key never gets: forgetting, making rooms, and everything in the vault."""
-    return scope == mcp_server.FORGET_SCOPE or fn.__name__.startswith("vault_") or fn.__name__ == "create_room"
+    """Tools an agent key never gets: forgetting, making and sharing rooms, and everything in the vault."""
+    return (scope == mcp_server.FORGET_SCOPE or fn.__name__.startswith("vault_")
+            or fn.__name__ in ("create_room", *ROOM_SHARING))
 
 
 # All that an agent key limited to rooms reaches, and only inside its rooms: no profile, events,
@@ -331,7 +336,7 @@ def in_room(fn: Callable[..., str], access: AccessToken, kwargs: dict, error: ty
 # items, the profile, the vault) means anything there.
 MEMBER_TOOLS = frozenset({
     "search", "remember", "forget", "feedback", "list_memories", "list_sources", "save_note",
-    "create_room", "list_rooms", "setup_memory", "what_do_you_know", "memory_resource",
+    "create_room", "list_rooms", *ROOM_SHARING, "setup_memory", "what_do_you_know", "memory_resource",
 })
 
 

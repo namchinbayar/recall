@@ -81,8 +81,9 @@ def test_init_indexes_feedback_scores_by_source(monkeypatch):
 @pytest.fixture(autouse=True)
 def registry(monkeypatch):
     """The accounts registry and its call counts, faked like the rest (no database here)."""
-    made = {"accounts": Collection(), "usage": Collection()}
+    made = {"accounts": Collection(), "usage": Collection(), "room_invites": Collection()}
     monkeypatch.setattr(db, "accounts", lambda settings: made["accounts"])
+    monkeypatch.setattr(db, "room_invites", lambda settings: made["room_invites"])
     monkeypatch.setattr(db, "usage", lambda settings: made["usage"])
     return made
 
@@ -93,3 +94,4 @@ def test_init_indexes_one_account_per_sign_in(monkeypatch, registry):
     db.ensure_indexes(SETTINGS)
     assert registry["accounts"].created == [([("subject", 1)], {"unique": True})]
     assert registry["usage"].created == [([("subject", 1), ("day", 1)], {"unique": True})]
+    assert registry["room_invites"].created == [([("hash", 1)], {"unique": True})]

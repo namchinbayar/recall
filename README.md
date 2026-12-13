@@ -896,6 +896,32 @@ naming it. Make one with `recall rooms --create claude --purpose "what Claude se
   projects there with `room="claude"` and personal facts in your own memory. A Claude that
   runs without your sign-in gets a key limited to `rooms=claude`.
 
+### Sharing a room with another account
+
+A room can be shared with another [account](#accounts) (or the owner with an account):
+
+```bash
+recall rooms --invite claude          # prints a code, rinv_..., good once for 7 days
+recall rooms --join rinv_... --as bayar   # on the other side; --as when the name is taken
+recall rooms --members claude         # who else uses it
+recall rooms --room claude --remove-member <user id>
+recall rooms --leave bayar            # the member's side
+```
+
+The same as tools: `invite_to_room`, `join_room`, `room_members`, `remove_from_room`,
+`leave_room` (people's own sign-ins only, never an agent key).
+
+- The room stays in the database of the account that made it (its host). The member gets
+  a link under a name of its own, and `search`, `remember` and `list_memories` with that
+  name run on the host's database, inside the room alone. Nothing else of the host's is
+  reachable, and the member's own memory never mixes in.
+- Each call checks the host still lists the member, so removal and leaving take effect at
+  once. Only the host invites; a joined room cannot be passed on. What anyone wrote in the
+  room stays there.
+- Only the SHA-256 of an invite code is stored, in the owner's database (`room_invites`),
+  where every account can find it. Deleting an account takes it out of every room and drops
+  every link to its rooms.
+
 ## Online
 
 `recall mcp-online` serves the same tools over HTTP, so apps that are not on this
