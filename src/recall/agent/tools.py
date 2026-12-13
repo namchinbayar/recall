@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pymongo.errors import OperationFailure
 from voyageai.error import RateLimitError
 
-from .. import ingest, search
+from .. import ingest, rooms, search
 from ..config import Settings, personal
 from ..metrics import store as mstore
 from . import memory
@@ -193,7 +193,9 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
     try:
         if name == "search_knowledge":
             limit = int(args.get("limit") or 8)
-            kw = dict(limit=limit, tags=args.get("tags"), include_events=bool(args.get("include_events")), when=True,
+            # A room is searched alone: its tag is the only filter, so nothing of the owner's comes along.
+            tags = [rooms.tag(rooms.require(settings, args["room"]))] if args.get("room") else args.get("tags")
+            kw = dict(limit=limit, tags=tags, include_events=bool(args.get("include_events")), when=True,
                       since=day_bound(args.get("since")), until=day_bound(args.get("until"), end=True))
             try:
                 hits = search.search(settings, args["query"], **kw)
@@ -204,17 +206,20 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
 
         if name == "remember":
             replaces = args.get("replaces") or None
-            source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces)
-            return f"stored as {source}" + (f"; retired {replaces}, which it replaces" if replaces else ""), False
+            room = args.get("room") or None
+            source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces, room=room)
+            return (f"stored as {source}" + (f" in room '{room}'" if room else "")
+                    + (f"; retired {replaces}, which it replaces" if replaces else "")), False
 
         if name == "forget":
             n = memory.forget(settings, args["source"])
             return f"removed {n} memory", False
 
         if name == "list_memories":
-            rows = memory.recent(settings, int(args.get("limit") or 20))
+            room = rooms.require(settings, args["room"]) if args.get("room") else None
+            rows = memory.recent(settings, int(args.get("limit") or 20), room=room)
             if not rows:
-                return "no memories stored", False
+                return f"no memories in room '{room}'" if room else "no memories stored", False
             return "\n".join(
                 f"{r['source']}  {r['created_at']:%Y-%m-%d}  {r['text']}"
                 + (f"  (replaces {old})" if (old := memory.replaced(r)) else "")

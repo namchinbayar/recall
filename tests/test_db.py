@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from recall import db, doctor
 
 SETTINGS = SimpleNamespace(index_name="vector_index", text_index_name="text_index", dimensions=1024)
@@ -74,3 +76,20 @@ def test_init_indexes_feedback_scores_by_source(monkeypatch):
     monkeypatch.setattr(db, "source_scores", lambda settings: scores)
     db.ensure_indexes(SETTINGS)
     assert scores.created == [([("source", 1)], {"unique": True})]
+
+
+@pytest.fixture(autouse=True)
+def registry(monkeypatch):
+    """The accounts registry and its call counts, faked like the rest (no database here)."""
+    made = {"accounts": Collection(), "usage": Collection()}
+    monkeypatch.setattr(db, "accounts", lambda settings: made["accounts"])
+    monkeypatch.setattr(db, "usage", lambda settings: made["usage"])
+    return made
+
+
+def test_init_indexes_one_account_per_sign_in(monkeypatch, registry):
+    monkeypatch.setattr(db, "chunks", lambda settings: Collection())
+    monkeypatch.setattr(db, "source_scores", lambda settings: Collection())
+    db.ensure_indexes(SETTINGS)
+    assert registry["accounts"].created == [([("subject", 1)], {"unique": True})]
+    assert registry["usage"].created == [([("subject", 1), ("day", 1)], {"unique": True})]

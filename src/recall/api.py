@@ -15,6 +15,7 @@ route returns a chunk tagged `vault`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -27,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import db, ingest, mcp_server, openitems, search
+from . import accounts, db, ingest, mcp_server, online, openitems, search
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -49,6 +50,13 @@ _SINCE = re.compile(r"^\d{1,4}[mhd]$")
 _MEMORY_ID = re.compile(r"^memory:[0-9a-f]{12}$")
 _TAG = re.compile(r"^[\w][\w .:/+-]{0,39}$")
 HIDDEN = "vault"         # never returned by any route
+
+# What a member's sign-in (accounts.py) may call, each on the member's own database: memories,
+# notes and search. Events, the profile and open items describe the owner's machine and life.
+MEMBER_ROUTES = frozenset({
+    "/me", "/status", "/search", "/memories", "/memories/{id}", "/feedback", "/retired",
+    "/retired/{id}/restore", "/notes", "/sources", "/source",
+})
 
 
 class Refused(Exception):
@@ -343,13 +351,28 @@ def register(server, verifier) -> None:
             raise Refused(403, f"this sign-in does not include the {scope} permission")
         return access
 
+    def as_signed_in(access: AccessToken, path: str):
+        """The owner's calls run as always; a member's run on the member's own database, and
+        only on the routes in MEMBER_ROUTES."""
+        if online.member_of(access) is None:
+            return contextlib.nullcontext()
+        if path not in MEMBER_ROUTES:
+            raise Refused(403, "this is your own recall, with memories, notes and search; this part is the owner's")
+        settings = online.member_settings(access)
+        if not accounts.count_call(mcp_server._owner_settings(), access.subject or ""):
+            raise Refused(429, "this account has used today's calls; try again tomorrow (UTC)")
+        return mcp_server.as_member(settings)
+
     def route(path: str, method: str, scope: str | None, status: int = 200):
         def decorate(handler: Handler):
             async def endpoint(request: Request) -> JSONResponse:
                 headers = {"Cache-Control": "no-store"}
                 try:
                     request.state.access = await signed_in(request, scope)
-                    return JSONResponse(await handler(request), status_code=status, headers=headers)
+                    # anyio's threads copy the context, so the member's database follows the handler there
+                    with as_signed_in(request.state.access, path):
+                        answer = await handler(request)
+                    return JSONResponse(answer, status_code=status, headers=headers)
                 except Refused as exc:
                     if exc.status == 401:
                         headers["WWW-Authenticate"] = "Bearer"
@@ -368,7 +391,21 @@ def register(server, verifier) -> None:
     @route("/me", "GET", None)
     async def me(request: Request) -> dict:
         access = request.state.access
-        return {"user": access.subject, "scopes": [s for s in access.scopes if s.startswith("recall:")]}
+        return {"user": access.subject, "scopes": [s for s in access.scopes if s.startswith("recall:")],
+                "role": "member" if online.member_of(access) else "owner"}
+
+    @route("/me", "DELETE", FORGET)
+    async def leave(request: Request) -> dict:
+        """A member deletes their own account and everything in it. The owner's recall is never
+        deleted from here."""
+        access = request.state.access
+        if online.member_of(access) is None:
+            raise Refused(403, "the owner's recall cannot be deleted from the app")
+        body = await _body(request)
+        if body.get("confirm") != "DELETE":
+            raise Refused(400, 'send {"confirm": "DELETE"} to delete this account and everything in it')
+        gone = await run(accounts.remove, mcp_server._owner_settings(), access.subject)
+        return {"deleted": gone is not None}
 
     @route("/status", "GET", READ)
     async def status(request: Request) -> dict:

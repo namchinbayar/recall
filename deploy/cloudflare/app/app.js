@@ -235,6 +235,21 @@ async function api(path, { method = "GET", body } = {}) {
 	return data ?? {};
 }
 
+/** Whose recall this is: "owner", or "member" for an account the owner added, which has memories,
+ *  notes and search but not the owner's timeline, open items or profile. Asked once. */
+let roleAsked;
+function role() {
+	roleAsked ??= api("/me").then((me) => {
+		const kind = me.role === "member" ? "member" : "owner";
+		document.body.classList.toggle("member", kind === "member");
+		return kind;
+	}).catch((error) => {
+		roleAsked = undefined;
+		throw error;
+	});
+	return roleAsked;
+}
+
 function signIn() {
 	turn++; // whatever was loading is no longer wanted
 	document.body.classList.add("signed-out");
@@ -535,6 +550,12 @@ async function home({ paint, live }) {
 	};
 	const load = async () => {
 		try {
+			if ((await role()) === "member") {
+				const [status, sources, learned] = await Promise.all([
+					api("/status"), api("/sources?limit=1"), api("/memories?learned=1&limit=2")]);
+				lay(el("div", { class: "desk" }, askWindow(find, status, sources, learned.memories ?? [], load, true)), sea, foot);
+				return;
+			}
 			const [status, sources, learned, counts, events, open] = await Promise.all([
 				api("/status"), api("/sources?limit=1"), api("/memories?learned=1&limit=2"),
 				api("/events/counts?since=24h"), api("/events?since=24h&limit=40"), api("/open?days=14"),
@@ -550,7 +571,7 @@ async function home({ paint, live }) {
 	await load();
 }
 
-function askWindow(find, status, sources, learned, reload) {
+function askWindow(find, status, sources, learned, reload, member = false) {
 	const waiting = status.unread_turns ?? 0;
 	const profileLine = [
 		status.profile_written ? `Profile updated ${day(status.profile_written)}` : "No profile yet",
@@ -577,7 +598,7 @@ function askWindow(find, status, sources, learned, reload) {
 				onclick: () => forget(memory, reload),
 			}, icon("M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5", 18, 1.8)))))
 		: el("p", { class: "small muted" }, "Nothing learned from your chats yet."),
-	el("a", { class: "meta", href: "/profile" }, profileLine));
+	member ? null : el("a", { class: "meta", href: "/profile" }, profileLine));
 }
 
 /** What is open, your own steps first: three of them, each with its Done. The rest is on the Open page. */
