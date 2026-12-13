@@ -50,7 +50,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import accounts, api, db, mail, mcp_server, serve
+from . import accounts, api, db, mail, mcp_server, serve, telemetry
 
 log = logging.getLogger("recall.online")
 
@@ -482,6 +482,8 @@ def database_reachable() -> bool:
 def main() -> None:
     settings = load_settings()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if telemetry.init_sentry():
+        log.info("reporting errors to Sentry")
     log.info("serving %s on %s:%s for %d allowed user(s)", settings.url, settings.host, settings.port, len(settings.subjects))
     build(settings).run(
         "streamable-http", host=settings.host, port=settings.port, streamable_http_path=settings.path,

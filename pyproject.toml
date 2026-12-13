@@ -22,6 +22,7 @@ dependencies = [
     "starlette>=0.48",
     "anyio>=4.16.0",
     "pydantic>=2.14.4",
+    "sentry-sdk>=2",
 ]
 
 [project.scripts]
