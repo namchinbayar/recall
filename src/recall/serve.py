@@ -298,7 +298,7 @@ def _bounded(req: dict, key: str, bounds: tuple[int, int, int]) -> int:
 
 
 def open_items(settings: Settings, req: dict, now: datetime | None = None,
-               load: Callable[[Settings, datetime], list[dict]] | None = None, store=None) -> dict:
+               load: Callable[[Settings, datetime], list[dict]] | None = None, store=None, *, sessions=None) -> dict:
     """What recent session notes left open and no later session settled (openitems.py). Read
     only; vault entries are never session notes. `ids` and `kinds` run parallel to `items`.
 
@@ -310,7 +310,8 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
 
     days, limit = _bounded(req, "days", OPEN_DAYS), _bounded(req, "limit", OPEN_LIMIT)
     now = now or datetime.now(timezone.utc)
-    sessions = openitems.read_notes((load or _note_chunks)(settings, now - timedelta(days=days)))
+    if sessions is None:
+        sessions = openitems.read_notes((load or _note_chunks)(settings, now - timedelta(days=days)))
     store = store or openitems.Store(settings)
     ids = [i.id for s in sessions for i in s.items]
     gone = store.closed(ids) if ids else set()
@@ -347,46 +348,22 @@ def open_items(settings: Settings, req: dict, now: datetime | None = None,
 
 def catch_up(settings: Settings, days: int = 7, now: datetime | None = None, with_profile: bool = True,
              load: Callable[[Settings, datetime], list[dict]] | None = None,
-             load_profile: Callable[[Settings], dict | None] | None = None, store=None) -> str:
-    """Plain text for an assistant picking up where the user's others left off: the profile,
-    then every session note of the last `days` days (Claude Code and Hermes alike),
-    newest first, each with what it left open."""
-    from datetime import timedelta
-
-    from . import learn
+             load_profile: Callable[[Settings], dict | None] | None = None, store=None, *,
+             project: str | None = None, limit: int | None = 6) -> str:
+    """A compact handoff by default. An explicit limit of None includes every session."""
+    from . import brief, learn
 
     days = min(max(int(days), 1), 60)
-    now = now or datetime.now(timezone.utc)
-    rows = (load or _note_chunks)(settings, now - timedelta(days=days))
-    opened = {n["source"]: n for n in open_items(settings, {"days": days, "limit": 500}, now, lambda s, d: rows, store)["notes"]}
-    firsts: dict[str, dict] = {}
-    for r in rows:
-        if r["source"] not in firsts or r.get("chunk_index", 0) < firsts[r["source"]].get("chunk_index", 0):
-            firsts[r["source"]] = r
-    out = []
-    if with_profile:
+    notes = brief.sessions(settings, days, brief.project_name(project), now=now, load=load, store=store)
+    text = brief.render(notes, days, limit)
+    if with_profile and not project:
         doc = (load_profile or learn.profile)(settings)
         if doc:
-            out.append(f"# Who the user is (profile written {doc['written']:%Y-%m-%d})\n{doc['text'].strip()}")
-    lines = []
-    for r in sorted(firsts.values(), key=lambda r: r.get("created_at") or now, reverse=True):
-        made = r.get("created_at")
-        if isinstance(made, datetime) and made.tzinfo is None:
-            made = made.replace(tzinfo=timezone.utc)
-        day = f"{made.astimezone():%Y-%m-%d}" if isinstance(made, datetime) else "?"
-        title = _TITLE_DAY.sub("", (r.get("title") or "").removeprefix("Session: ")).strip() or r["source"]
-        where = "Hermes" if "hermes" in (r.get("tags") or []) else (
-            ((r.get("session") or {}).get("cwd") or "").replace(str(Path.home()), "~") or "Claude Code")
-        lines.append(f"- {day}  {title}  ({where}; {r['source']})")
-        note = opened.get(r["source"]) or {}
-        for item, item_id, kind in list(zip(note.get("items", []), note.get("ids", []), note.get("kinds", [])))[:4]:
-            label = "" if kind == openitems.OTHER else f" ({openitems.KIND_NAMES[kind]})"
-            lines.append(f"    open{label}: {item}  [{item_id}]")
-    head = f"# Sessions in the last {days} day{'s' if days != 1 else ''}, newest first"
-    out.append(f"{head}\n" + ("\n".join(lines) if lines else "none"))
-    out.append("Search recall with a session's source id, or its title words, for the whole note. "
-               "An open item that is done or dropped comes off the list by its id (close_open_item, or `recall open --done`).")
-    return "\n\n".join(out)
+            profile = doc["text"].strip()
+            if limit and len(profile) > 1000:
+                profile = profile[:980] + "… (more in profile)"
+            text = f"# Who the user is (profile written {doc['written']:%Y-%m-%d})\n{profile}\n\n{text}"
+    return text
 
 
 def _note_chunks(settings: Settings, since: datetime) -> list[dict]:

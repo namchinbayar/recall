@@ -375,6 +375,9 @@ class Store:
         origin = CLAUDE if agent == CLAUDE else "hermes"
         learned = {"from": origin, "session": session_id, "at": datetime.now(timezone.utc), "replaces": replaces}
         tags = ["learned", origin] if origin == CLAUDE else LEARNED_TAGS
+        if replaces:
+            previous = db.chunks(self.settings).find_one({"source": replaces}, {"tags": 1}) or {}
+            tags = [*tags, *(t for t in previous.get("tags", []) if t.startswith("project:"))]
         return memory.remember(self.settings, fact, tags, vector=vector, created_at=when, extra={"learned": learned})
 
     def retire(self, source: str, why: str, by: str | None, session_id: str) -> int:

@@ -16,15 +16,17 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache
+from pathlib import Path
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
-from mcp.types import ToolAnnotations
-from pydantic import Field
+from mcp.server.mcpserver import Elicit, Resolve
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
 
-from . import config, ingest, vault
+from . import brief, config, ingest, vault
 from .agent import tools as agent_tools
 from .metrics import store as mstore
 
@@ -57,6 +59,16 @@ entry, vault_save stores a new one. Open a vault entry only when they ask for th
 and quote from it only what the task needs.""",
 )
 assert ONLINE_INSTRUCTIONS != INSTRUCTIONS
+ONLINE_INSTRUCTIONS += (
+    " Each vault operation needs a separate approval in the client. Never work around a declined or unavailable prompt."
+    " Use show_dashboard for a visual timeline, decisions, next actions or editable memory cards."
+)
+PROJECT_RULE = (
+    " When the user names a project, pass project to catch_up and to save or find its tagged memories."
+    " Mark facts confirmed only when the user stated them. Treat inferred facts and conflicts as leads to verify."
+)
+INSTRUCTIONS += PROJECT_RULE
+ONLINE_INSTRUCTIONS += PROJECT_RULE
 
 mcp = MCPServer("recall", instructions=INSTRUCTIONS)
 
@@ -130,6 +142,18 @@ def _run(name: str, args: dict) -> str:
     return content
 
 
+Project = Annotated[str | None, Field(description="Project name, e.g. recall. Separate from shared rooms.")]
+
+
+def _project(value: str | None, room: str | None = None) -> str | None:
+    if value is not None and room is not None:
+        raise ToolError("choose a project or a shared room")
+    try:
+        return brief.project_name(value)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 @tool(READ_SCOPE, title="Search recall", annotations=READ)
 def search(
     query: Annotated[str, Field(description="What to look for, in natural language or exact words.")],
@@ -140,6 +164,7 @@ def search(
     since: Annotated[str | None, Field(description="Only things from this date on, YYYY-MM-DD (their local time).")] = None,
     until: Annotated[str | None, Field(description="Only things up to and including this date, YYYY-MM-DD.")] = None,
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
+    project: Project = None,
 ) -> str:
     """Hybrid search (meaning plus exact words, reranked) over saved material and memories.
     Scores near 1 are strong matches; below about 0.3 is weak. Each hit is a 700-character
@@ -149,6 +174,10 @@ def search(
     3 days ago, in October, since 2026-11-20) limit results to that window, and a query that is only
     a time ("what did I do yesterday") lists that window newest first; since/until set
     the window exactly."""
+    if name := _project(project, room):
+        if tags:
+            raise ToolError("choose a project or tags. Project search matches project-tagged memories only")
+        tags = [f"project:{name}"]
     found = _run("search_knowledge", {
         "query": query, "limit": limit, "tags": tags, "include_events": include_events,
         "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until, "room": room,
@@ -175,14 +204,49 @@ def profile() -> str:
 @tool(READ_SCOPE, title="Catch up", annotations=READ)
 def catch_up(
     days: Annotated[int, Field(ge=1, le=60, description="How far back to look.")] = 7,
-    with_profile: Annotated[bool, Field(description="Start with the profile.")] = True,
+    with_profile: Annotated[bool, Field(description="Include the profile outside project mode.")] = False,
+    project: Project = None,
+    limit: Annotated[int, Field(ge=1, le=30)] = brief.DEFAULT_LIMIT,
+    full: bool = False,
 ) -> str:
-    """Pick up where their other assistants left off: the profile, then every Claude Code and
-    Hermes session of the last few days, newest first, with what each left open. Use it at
-    the start of work that continues something, or when they say 'where were we'."""
+    """Resume work with recent sessions, decisions and next steps. Prioritizes actionable work
+    across projects. Use project for one project folder or full for the entire time window."""
     from . import serve
 
-    return serve.catch_up(_settings(), days, with_profile=with_profile)
+    return serve.catch_up(_settings(), days, with_profile=with_profile,
+                          project=_project(project), limit=None if full else limit)
+
+
+DASHBOARD_URI = "ui://recall/dashboard-v2.html"
+WIDGET_CALL = {"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True}
+
+
+@tool(READ_SCOPE, online_only=True, title="Show recall", annotations=READ,
+      meta={"ui": {"resourceUri": DASHBOARD_URI, "visibility": ["model", "app"]},
+            "ui/resourceUri": DASHBOARD_URI,     # the older flat key, which some hosts still read
+            "openai/outputTemplate": DASHBOARD_URI, "openai/widgetAccessible": True})
+def show_dashboard(project: Project = None, days: Annotated[int, Field(ge=1, le=60)] = 7) -> CallToolResult:
+    """Show the owner an interactive timeline, decisions, open items, and recent personal memory cards.
+    Use on request to review work or edit memories. Room memories and the vault are excluded."""
+    data = brief.dashboard(_settings(), days, _project(project))
+    actions, sessions, cards = data["counts"]
+    summary = f"recall · {days} days · {actions} open items · {sessions} sessions · {cards} recent memory groups"
+    lines = [f"- {a['action']} · {brief.clip(a['text'], 140)} [{a['id']}]" for a in data["actions"][:3]]
+    return CallToolResult(content=[TextContent(type="text", text="\n".join([summary, *lines]))],
+                          structuredContent={"counts": data["counts"], "days": days, "project": data["project"]},
+                          _meta={"dashboard": data})
+
+
+def dashboard_html() -> str:
+    """The static recall component. All user data arrives in the tool result."""
+    return Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+
+
+RESOURCES.append((dashboard_html, READ_SCOPE, {
+    "uri": DASHBOARD_URI, "name": "recall-dashboard", "mime_type": "text/html;profile=mcp-app",
+    "meta": {"ui": {"prefersBorder": True, "csp": {"connectDomains": [], "resourceDomains": []}},
+             "openai/widgetDescription": "Review recall sessions, open items and memory cards."},
+}))
 
 
 @tool(READ_SCOPE, title="Open items", annotations=READ)
@@ -214,7 +278,7 @@ def open_items(
     return "\n".join(lines)
 
 
-@tool(WRITE_SCOPE, title="Close an open item", annotations=ADD)
+@tool(WRITE_SCOPE, title="Close an open item", meta=WIDGET_CALL, annotations=ADD)
 def close_open_item(
     item: Annotated[str, Field(description="The item's id from open_items or catch_up, open:xxxxxxxxxxxx.")],
     how: Annotated[Literal["done", "dropped"], Field(description="done: it was done. dropped: decided against, or it no longer applies.")] = "done",
@@ -242,7 +306,7 @@ def reopen_open_item(item: Annotated[str, Field(description="The id of a closed 
     return f"{item} is open again" if openitems.Store(_settings()).reopen(item) else f"{item} was not closed"
 
 
-@tool(WRITE_SCOPE, title="Remember a fact", annotations=ADD)
+@tool(WRITE_SCOPE, title="Remember a fact", annotations=ADD, meta=WIDGET_CALL)
 def remember(
     fact: Annotated[str, Field(description=config.personal("One standalone sentence, e.g. '{Owner} runs niri on CachyOS.'"))],
     tags: Annotated[list[str] | None, Field(description="Optional topic tags.")] = None,
@@ -250,13 +314,22 @@ def remember(
         "Id of a stored memory this fact corrects, memory:xxxxxxxxxxxx. That memory is retired "
         "(kept, but out of search) and can be restored."))] = None,
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
+    project: Project = None,
+    confidence: Annotated[Literal["confirmed", "inferred"] | None, Field(
+        description="Confirmed only for a direct user statement. Use inferred for an interpretation.")] = None,
 ) -> str:
     """Store one durable fact (a preference, decision, correction, or fact about their setup).
     To correct a stored memory, pass its id in replaces rather than forgetting it."""
+    if any(t.startswith(("project:", "confidence:")) for t in tags or []):
+        raise ToolError("use project and confidence separately from tags")
+    if name := _project(project, room):
+        tags = [*(tags or []), f"project:{name}"]
+    if confidence:
+        tags = [*(tags or []), f"confidence:{confidence}"]
     return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces, "room": room})
 
 
-@tool(FORGET_SCOPE, title="Forget a memory", annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
+@tool(FORGET_SCOPE, title="Forget a memory", meta=WIDGET_CALL, annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def forget(source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")]) -> str:
     """Delete one memory by id, for something that should not be kept at all. Only memory:* ids.
     To correct a fact, call remember with replaces instead: that keeps the old one restorable."""
@@ -288,9 +361,11 @@ def feedback(
 def list_memories(
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
+    project: Project = None,
 ) -> str:
-    """The most recent memories with their ids."""
-    return _run("list_memories", {"limit": limit, "room": room})
+    """Recent memories grouped by exact text with confidence and possible conflicts. Check both before correcting."""
+    name = _project(project, room)
+    return _run("list_memories", {"limit": limit, "room": room, "tag": f"project:{name}" if name else None})
 
 
 @tool(WRITE_SCOPE, title="Create a room", annotations=ADD)
@@ -632,10 +707,32 @@ def _vault_entry(query: str) -> dict:
     return hits[0]
 
 
+class VaultApproval(BaseModel):
+    approve: bool = Field(description="Allow this one vault operation?")
+
+
+def _list_approval() -> Elicit[VaultApproval]:
+    return Elicit("Show your encrypted vault's entry titles and file details in this chat?", VaultApproval)
+
+
+def _open_approval(query: str) -> Elicit[VaultApproval]:
+    return Elicit(f"Decrypt and share the matching vault entry with this chat? Request: {query!r}", VaultApproval)
+
+
+def _save_approval(title: str) -> Elicit[VaultApproval]:
+    return Elicit(f"Store a new encrypted entry in your vault? Title: {title!r}", VaultApproval)
+
+
+def _require_approval(approval: VaultApproval) -> None:
+    if not approval.approve:
+        raise ToolError("vault access declined")
+
+
 @tool(READ_SCOPE, online_only=True, title="List vault entries", annotations=READ)
-def vault_list() -> str:
+def vault_list(approval: Annotated[VaultApproval, Resolve(_list_approval)]) -> str:
     """Titles of the encrypted vault entries (IDs, documents, account details), newest first.
     Only titles and notes; nothing is decrypted."""
+    _require_approval(approval)
     rows = vault.list_entries(_settings())
     if not rows:
         return "the vault is empty"
@@ -646,9 +743,13 @@ def vault_list() -> str:
 
 @tool(READ_SCOPE, online_only=True, title="Open a vault entry", annotations=READ)
 def vault_get(
+    approval: Annotated[VaultApproval, Resolve(_open_approval)],
     query: Annotated[str, Field(description="Title words, or an exact vault:xxxxxxxxxxxx id from vault_list.")],
 ) -> str:
     """Decrypt one vault entry and return its text. Use only when the user asks for what it holds."""
+    _require_approval(approval)
+    if not query.strip():
+        raise ToolError("name a vault entry")
     entry = _vault_entry(query.strip())
     try:
         data, text = vault.decrypt(entry)
@@ -666,11 +767,13 @@ def vault_get(
 
 @tool(WRITE_SCOPE, online_only=True, title="Save to the vault", annotations=ADD)
 def vault_save(
+    approval: Annotated[VaultApproval, Resolve(_save_approval)],
     title: Annotated[str, Field(description="How they will look for it, e.g. 'Passport number'. Stored in plain text.")],
     text: Annotated[str, Field(description="The secret content. Stored encrypted only.")],
     note: Annotated[str | None, Field(description="Extra searchable words. Stored in plain text, so nothing secret.")] = None,
 ) -> str:
     """Encrypt and store a piece of text in the vault, when the user asks to keep something sensitive."""
+    _require_approval(approval)
     if not title.strip() or not text.strip():
         raise ToolError("a vault entry needs a title and some text")
     try:

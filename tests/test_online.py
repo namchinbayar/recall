@@ -120,7 +120,7 @@ async def test_online_offers_every_tool_except_the_local_only_one(settings):
         "room_members", "remove_from_room", "list_sources",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
         "open_items", "close_open_item", "reopen_open_item",
-        "vault_list", "vault_get", "vault_save",
+        "vault_list", "vault_get", "vault_save", "show_dashboard",
     }
     assert "save_url_or_file" in {fn.__name__ for fn, scope, _ in mcp_server.TOOLS if scope is None}
 
@@ -301,7 +301,7 @@ def test_serve_needs_a_key_and_passes_only_the_allowed_ops(agent_http, monkeypat
 def test_every_prompt_and_resource_is_offered_online_behind_read(monkeypatch):
     server = online.build(online.load_settings(ENV), verifier(online.load_settings(ENV)))
     assert {p.name for p in server._prompt_manager.list_prompts()} == {"setup_memory", "catch_up", "what_do_you_know"}
-    assert [str(r.uri) for r in server._resource_manager.list_resources()] == ["recall://profile"]
+    assert [str(r.uri) for r in server._resource_manager.list_resources()] == [mcp_server.DASHBOARD_URI, "recall://profile"]
     assert [t.uri_template for t in server._resource_manager.list_templates()] == ["memory://{id}"]
     assert all(scope == mcp_server.READ_SCOPE for _, scope, _ in mcp_server.PROMPTS + mcp_server.RESOURCES)
     write_only = AccessToken(token="t", client_id="c", scopes=[mcp_server.WRITE_SCOPE], subject=ME)

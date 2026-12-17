@@ -25,7 +25,7 @@ class Collection:
             if isinstance(want, dict):              # {"$in": [...]}, the only operator used here
                 if doc.get(key) not in want["$in"]:
                     return False
-            elif key == "tags":
+            elif key == "tags" and isinstance(want, str):
                 if want not in doc.get("tags", []):
                     return False
             elif doc.get(key) != want:
@@ -127,3 +127,17 @@ def test_learned_replacements_are_read_too():
     assert memory.replaced({"learned": {"replaces": OLD}}) == OLD
     assert memory.replaced({"learned": {"replaces": None}}) is None
     assert memory.replaced({}) is None
+
+def test_identical_save_reuses_id_only_in_same_project(store, monkeypatch):
+    first = memory.remember(Settings(), "Sam drinks tea.", ["project:work"])
+    other = memory.remember(Settings(), "Sam drinks tea.", ["project:home"])
+    assert first != other
+    monkeypatch.setattr(embed, "embed_documents", lambda *args: pytest.fail("embedded a duplicate"))
+    assert memory.remember(Settings(), " Sam drinks tea. ", ["project:work"]) == first
+
+
+def test_card_correction_preserves_project_and_topic(store):
+    first = memory.remember(Settings(), "Release in May", ["project:work", "launch", "confidence:inferred"])
+    new = memory.remember(Settings(), "Release in June", ["confidence:confirmed"], replaces=first)
+    assert memory.get(Settings(), new)["tags"] == ["confidence:confirmed", "launch", "memory", "project:work"]
+    assert memory.get(Settings(), first)["retired"]["by"] == new

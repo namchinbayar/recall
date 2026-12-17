@@ -111,6 +111,10 @@ class FakeColl:
         self.calls.append("aggregate")
         return [dict(r) for r in self.rows]
 
+    def find_one(self, query, projection):
+        self.calls.append("find_one")
+        return None
+
     def __getattr__(self, op):          # any write (insert_one, delete_many, ...) is recorded
         def call(*a, **k):
             self.calls.append(op)
@@ -161,7 +165,7 @@ def test_writes_never_reach_a_read_only_database(monkeypatch):
     memory.forget(settings, "memory:abc")
     ingest.ingest_text(settings, "a private note", "note")
     ingest.remove(settings, "note:abc")
-    assert own.calls == ["insert_one", "delete_many", "delete_many", "insert_many", "delete_many"]
+    assert own.calls == ["find_one", "insert_one", "delete_many", "delete_many", "insert_many", "delete_many"]
     assert shared.calls == []
 
 

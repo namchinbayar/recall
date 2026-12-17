@@ -188,6 +188,19 @@ def _fmt_hits(hits: list[search.Hit], query: str = "", max_chars: int | None = N
     return head + "\n\n".join(out)
 
 
+def _review_label(card: dict | None) -> str:
+    if not card:
+        return ""
+    info = [card["confidence"]]
+    if card["project"]:
+        info.append(card["project"])
+    if card["copies"]:
+        info.append("also " + ", ".join(card["copies"]))
+    if card["review"]:
+        info.append("possible conflict with " + ", ".join(card["review"][:3]))
+    return " [" + ", ".join(info) + "]"
+
+
 ROOM_TOOLS = ("search_knowledge", "remember", "list_memories")
 
 
@@ -224,13 +237,14 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
 
         if name == "list_memories":
             room = rooms.require(settings, args["room"]) if args.get("room") else None
-            rows = memory.recent(settings, int(args.get("limit") or 20), room=room)
+            rows = memory.recent(settings, int(args.get("limit") or 20), room=room, tag=args.get("tag"))
             if not rows:
                 return f"no memories in room '{room}'" if room else "no memories stored", False
+            reviewed = {} if room else {c["id"]: c for c in memory.review(rows)}
             return "\n".join(
-                f"{r['source']}  {r['created_at']:%Y-%m-%d}  {r['text']}"
+                f"{r['source']}  {r['created_at']:%Y-%m-%d}{_review_label(reviewed.get(r['source']))}  {r['text']}"
                 + (f"  (replaces {old})" if (old := memory.replaced(r)) else "")
-                for r in rows), False
+                for r in rows if room or r["source"] in reviewed), False
 
         if name == "list_sources":
             rows = ingest.list_sources(settings)
