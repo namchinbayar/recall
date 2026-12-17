@@ -217,7 +217,7 @@ def catch_up(
                           project=_project(project), limit=None if full else limit)
 
 
-DASHBOARD_URI = "ui://recall/dashboard-v2.html"
+DASHBOARD_URI = "ui://recall/dashboard-v3.html"
 WIDGET_CALL = {"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True}
 
 
@@ -716,10 +716,14 @@ def _list_approval() -> Elicit[VaultApproval]:
 
 
 def _open_approval(query: str) -> Elicit[VaultApproval]:
+    if not query.strip():                           # refuse before asking anyone to approve nothing
+        raise ToolError("name a vault entry")
     return Elicit(f"Decrypt and share the matching vault entry with this chat? Request: {query!r}", VaultApproval)
 
 
-def _save_approval(title: str) -> Elicit[VaultApproval]:
+def _save_approval(title: str, text: str) -> Elicit[VaultApproval]:
+    if not title.strip() or not text.strip():
+        raise ToolError("a vault entry needs a title and some text")
     return Elicit(f"Store a new encrypted entry in your vault? Title: {title!r}", VaultApproval)
 
 

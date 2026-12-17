@@ -26,7 +26,9 @@ def remember(
 
     `replaces` names a stored memory this fact corrects: the new fact is stored first, then the
     old one is retired (not deleted), so `restore` can bring it back. The retirement names the
-    new fact as what replaced it, as `recall learn` does. An id that is not a stored memory is
+    new fact as what replaced it, as `recall learn` does. Stored memories with the very same
+    words in the same project and place (`duplicates`) are retired with it, so the corrected
+    text does not stay searchable under another id. An id that is not a stored memory is
     refused before anything is written.
 
     `room` stores the fact in that room (rooms.py) instead of the owner's own memory; a fact
@@ -61,6 +63,7 @@ def remember(
             tags = [*tags, *(t for t in prior if t.startswith("project:"))]
         extra = {**(extra or {}), "replaces": replaces}
     labels = sorted({MEMORY_TAG, *(tags or [])})
+    copies = duplicates(settings, replaces) if replaces is not None else []
     if replaces is None and vector is None and not extra:
         # Reuse an identical manual save in the same scope before paying to embed it.
         existing = db.chunks(settings).find_one({"text": fact, "tags": labels}, {"source": 1})
@@ -81,8 +84,27 @@ def remember(
         **(extra or {}),
     })
     if replaces is not None:
-        retire(settings, replaces, REPLACED, by=source)
+        for old_id in (replaces, *copies):
+            retire(settings, old_id, REPLACED, by=source)
     return source
+
+
+def duplicates(settings: Settings, source: str) -> list[str]:
+    """Other stored memories that say the same as `source`, word for word, in the same project
+    and the same place (the owner's memory or one room). These are the records `review` shows
+    as one card."""
+    coll = db.chunks(settings)
+    one = coll.find_one({"source": source}, {"_id": 0, "text": 1, "tags": 1})
+    if one is None:
+        return []
+
+    def scope(tags):
+        tags = tags or []
+        return rooms.room_of(tags), "vault" in tags, sorted(t for t in tags if t.startswith("project:"))
+
+    rows = coll.find({"text": one["text"], "tags": MEMORY_TAG}, {"_id": 0, "source": 1, "tags": 1})
+    return sorted({r["source"] for r in rows if r["source"] != source and MEMORY_ID.fullmatch(r["source"])
+                   and scope(r.get("tags")) == scope(one.get("tags"))})
 
 
 def _place(room: str | None) -> str:

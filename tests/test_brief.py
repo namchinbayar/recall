@@ -58,6 +58,12 @@ def test_conflicts_and_copies_stay_in_one_project():
     assert [c["confidence"] for c in (one, two, three)] == ["confirmed", "inferred", "unverified"]
 
 
+def test_a_worktree_belongs_to_its_checkout_wherever_it_lives():
+    assert brief.folder_project("~/dev/recall/.claude/worktrees/fix-1") == "recall"
+    assert brief.folder_project("/home/user/Projects/recall/.claude/worktrees/fix-1") == "recall"
+    assert brief.folder_project("~/dev/recall") == "recall" and brief.folder_project("~") == ""
+
+
 @pytest.fixture
 def server(monkeypatch):
     access = AccessToken(token="token", subject="me", client_id="test", scopes=online.SCOPES)
@@ -134,3 +140,18 @@ async def test_rejected_save_and_open_never_touch_vault(server, monkeypatch):
         assert (await client.call_tool("vault_save", {"title": "sample", "text": "dummy content"})).is_error
         assert (await client.call_tool("vault_get", {"query": "sample"})).is_error
     assert len(prompts) == 2 and all("sample" in p and "dummy content" not in p for p in prompts)
+
+
+@pytest.mark.anyio
+async def test_a_blank_vault_request_is_refused_before_any_prompt(server, monkeypatch):
+    prompts = []
+    async def prompt(ctx, params):
+        prompts.append(params.message)
+        return types.ElicitResult(action="accept", content={"approve": True})
+    monkeypatch.setattr(mcp_server.vault, "store", lambda *a, **k: pytest.fail("saved"))
+    monkeypatch.setattr(mcp_server, "_vault_entry", lambda *a: pytest.fail("opened"))
+    async with Client(server, elicitation_callback=prompt) as client:
+        assert (await client.call_tool("vault_get", {"query": "  "})).is_error
+        assert (await client.call_tool("vault_save", {"title": " ", "text": "dummy content"})).is_error
+        assert (await client.call_tool("vault_save", {"title": "sample", "text": " "})).is_error
+    assert prompts == []

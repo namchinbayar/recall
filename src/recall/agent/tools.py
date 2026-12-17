@@ -227,9 +227,11 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
         if name == "remember":
             replaces = args.get("replaces") or None
             room = args.get("room") or None
+            copies = len(memory.duplicates(settings, replaces)) if replaces else 0
             source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces, room=room)
             return (f"stored as {source}" + (f" in room '{room}'" if room else "")
-                    + (f"; retired {replaces}, which it replaces" if replaces else "")), False
+                    + (f"; retired {replaces}, which it replaces" if replaces else "")
+                    + (f", and {copies} identical cop{'y' if copies == 1 else 'ies'} of it" if copies else "")), False
 
         if name == "forget":
             n = memory.forget(settings, args["source"])
