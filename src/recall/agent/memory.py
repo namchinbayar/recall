@@ -37,6 +37,8 @@ def remember(
     if not fact:
         raise ValueError("empty fact")
     sync.refuse_secret(fact)
+    if any(t == rooms.TAG or t.startswith("room:") or t == "vault" for t in tags or []):
+        raise ValueError("use room to choose a shared pool and the vault for secrets")
     if room is not None:
         room = rooms.require(settings, room)
         tags = [*(tags or []), rooms.TAG, rooms.tag(room)]
@@ -50,7 +52,20 @@ def remember(
         if rooms.room_of(old.get("tags")) != room:
             raise ValueError(f"{replaces} is in {_place(rooms.room_of(old.get('tags')))}, "
                              f"and this fact goes to {_place(room)}: a memory can only replace one in the same place")
+        prior = old.get("tags", [])
+        if not room and all(t.startswith(("confidence:", "project:")) for t in tags or []):
+            topics = [t for t in prior if t not in (rooms.TAG, "learned")
+                      and not t.startswith(("room:", "confidence:", "project:"))]
+            tags = [*(tags or []), *topics]
+        if not any(t.startswith("project:") for t in tags):
+            tags = [*tags, *(t for t in prior if t.startswith("project:"))]
         extra = {**(extra or {}), "replaces": replaces}
+    labels = sorted({MEMORY_TAG, *(tags or [])})
+    if replaces is None and vector is None and not extra:
+        # Reuse an identical manual save in the same scope before paying to embed it.
+        existing = db.chunks(settings).find_one({"text": fact, "tags": labels}, {"source": 1})
+        if existing and MEMORY_ID.fullmatch(existing["source"]):
+            return existing["source"]
     source = f"memory:{uuid.uuid4().hex[:12]}"
     if vector is None:
         vector = embed.embed_documents(settings, [fact])[0]
@@ -60,7 +75,7 @@ def remember(
         "chunk_index": 0,
         "text": fact,
         "embedding": vector,
-        "tags": sorted({MEMORY_TAG, *(tags or [])}),
+        "tags": labels,
         "model": settings.doc_model,
         "created_at": created_at or datetime.now(timezone.utc),
         **(extra or {}),
@@ -80,12 +95,12 @@ def forget(settings: Settings, source: str) -> int:
     return db.chunks(settings).delete_many({"source": source}).deleted_count
 
 
-def recent(settings: Settings, limit: int = 20, room: str | None = None) -> list[dict]:
-    """The newest memories: the owner's own, or with `room`, that room's."""
+def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: str | None = None) -> list[dict]:
+    """The newest memories: the owner's own, or with `room`, that room's; with `tag`, only those that also carry it."""
     if room:
-        match = {"tags": {"$all": [MEMORY_TAG, rooms.tag(room)]}}
+        match = {"tags": {"$all": [MEMORY_TAG, rooms.tag(room), *([tag] if tag else [])]}}
     else:
-        match = {"tags": {"$all": [MEMORY_TAG], "$nin": [rooms.TAG]}}
+        match = {"tags": {"$all": [MEMORY_TAG, *([tag] if tag else [])], "$nin": [rooms.TAG, "vault"]}}
     cur = (
         db.chunks(settings)
         .find(match, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
@@ -147,3 +162,44 @@ def retired(settings: Settings, limit: int = 20) -> list[dict]:
         .limit(limit)
     )
     return list(cur)
+
+
+def confidence(tags: list[str]) -> str:
+    if "confidence:confirmed" in tags:
+        return "confirmed"
+    if "learned" in tags or "confidence:inferred" in tags:
+        return "inferred"
+    return "unverified"
+
+
+# Only compare facts that name the same subject and property. A match is a
+# suggestion to review both sources, never permission to change either one.
+_PROPERTY = re.compile(r"^(.{2,90}?)\s+(is|are|uses|prefers|runs|lives in|works at)\s+(.+)$", re.I)
+
+
+def review(rows: list[dict]) -> list[dict]:
+    """Group repeats at read time. Keep individual ids available for corrections."""
+    groups, properties = {}, {}
+    for row in rows:
+        tags = row.get("tags") or []
+        if not MEMORY_ID.fullmatch(row["source"]) or {"room", "vault"}.intersection(tags):
+            continue
+        project = next((t[8:] for t in tags if t.startswith("project:")), "")
+        text = row["text"].strip()
+        key = (project, text)
+        if key in groups:
+            groups[key]["copies"].append(row["source"])
+            continue
+        card = {"id": row["source"], "text": text, "project": project,
+                "date": row["created_at"].date().isoformat(), "confidence": confidence(tags),
+                "copies": [], "review": []}
+        groups[key] = card
+        if match := _PROPERTY.match(" ".join(text.split()).rstrip(".")):
+            subject, verb, value = match.groups()
+            prop = project, subject.casefold(), verb.lower()
+            for other, old in properties.setdefault(prop, []):
+                if value != old:
+                    card["review"].append(other["id"])
+                    other["review"].append(card["id"])
+            properties[prop].append((card, value))
+    return list(groups.values())

@@ -36,33 +36,36 @@ def box(monkeypatch, tmp_path):
     return coll
 
 
+YES = mcp_server.VaultApproval(approve=True)
+
+
 def test_the_online_owner_can_save_list_and_open_an_entry(box):
-    out = mcp_server.vault_save("Passport number", "X1234567, expires 2031-04-02", note="travel")
+    out = mcp_server.vault_save(YES, "Passport number", "X1234567, expires 2031-04-02", note="travel")
     source = out.split()[1]
     doc = box.docs[0]
     assert b"X1234567" not in bytes(doc["vault"]["blob"]) and "X1234567" not in doc["text"]      # stored encrypted
     assert doc["text"] == "Passport number — travel" and "vault" in doc["tags"]
-    assert "Passport number" in mcp_server.vault_list() and source in mcp_server.vault_list()
-    shown = mcp_server.vault_get("passport")
+    assert "Passport number" in mcp_server.vault_list(YES) and source in mcp_server.vault_list(YES)
+    shown = mcp_server.vault_get(YES, "passport")
     assert shown.endswith("X1234567, expires 2031-04-02") and source in shown
-    assert mcp_server.vault_get(source) == shown
+    assert mcp_server.vault_get(YES, source) == shown
     with pytest.raises(ToolError):
-        mcp_server.vault_get("vault:000000000000")
+        mcp_server.vault_get(YES, "vault:000000000000")
 
 
 def test_no_key_means_no_vault_and_no_new_key(box, monkeypatch, tmp_path):
     monkeypatch.delenv("RECALL_VAULT_SECRET")
     with pytest.raises(ToolError, match="not set up"):
-        mcp_server.vault_save("Bank PIN", "0000")
+        mcp_server.vault_save(YES, "Bank PIN", "0000")
     assert not (tmp_path / "no-such.key").exists() and box.docs == []
-    assert mcp_server.vault_list() == "the vault is empty"
+    assert mcp_server.vault_list(YES) == "the vault is empty"
 
 
 def test_a_different_key_cannot_open_an_entry(box, monkeypatch):
-    mcp_server.vault_save("Wifi password", "hunter2hunter2")
+    mcp_server.vault_save(YES, "Wifi password", "hunter2hunter2")
     monkeypatch.setenv("RECALL_VAULT_SECRET", Fernet.generate_key().decode())
     with pytest.raises(ToolError, match="different vault.key"):
-        mcp_server.vault_get("wifi")
+        mcp_server.vault_get(YES, "wifi")
 
 
 def test_vault_tools_are_online_only():

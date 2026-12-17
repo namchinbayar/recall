@@ -854,11 +854,32 @@ hits as 700-character excerpts around the matching words (`full=true` for
 whole chunks), and `recent_events` folds notifications that share a title
 into one line with a count, the time span, and the latest detail.
 
-`profile` returns the standing profile; `catch_up` returns it followed by
-every Claude Code and Hermes session note of the last few days with what each
-left open, so a new session in any client can pick up where another stopped.
-The server's instructions ask clients to call `profile` once when they do not
-already know him.
+The `catch_up` tool defaults to six sessions from seven days. It includes the newest
+session, favors work that needs a decision or follow-up and spreads the selection
+across projects. Ask for `full=true` for the whole window, `with_profile=true` for
+profile context, or use `profile` for the full profile. A project handoff skips
+the personal profile and matches the project folder or, for sessions without
+a folder, the project name in the title.
+
+Ask “show my recall dashboard” in the online plugin for next steps, a timeline
+with decisions, and editable memory cards. The dashboard previews up to 60 open
+items, 60 sessions and 30 memory groups from the latest 100 records. The day
+window applies to sessions and tasks. Full card text travels in the component
+metadata. The chat receives counts and three suggested actions. Confirm before
+closing an item or forgetting a record. Edits keep the original in retired
+memories. Forgetting permanently removes the selected record.
+
+Use `project="recall"` with `remember`, `list_memories` and `search` for memories
+tagged `project:recall`. Use ordinary search for older, untagged material. Projects
+are filters within an account. Use rooms for separate sharing permissions.
+A direct statement can be marked `confidence="confirmed"`. Inferences and learned
+facts are labeled inferred. Older facts without evidence labels are unverified.
+These labels describe provenance and are independent of search relevance.
+
+Saving identical text with the same tags reuses the existing id. The personal list
+groups repeated text within a project and keeps the other ids. Simple statements
+about the same property with different values are flagged for review. No conflicting
+record is automatically retired by this check.
 
 Because `~/.config/recall/env` holds Proton Pass references, clients launch
 `contrib/bin/recall-mcp`, which starts `recall mcp` under `recall-pass-run`
@@ -940,7 +961,10 @@ must also carry the three permissions `recall:read`, `recall:write` and
 
 `save_url_or_file` is not offered online: it makes this machine fetch any address
 or read any file path it is given. The vault tools are online only, behind the
-owner's sign-in.
+owner's sign-in. Each list, open or save also requires a separate MCP form
+approval. Clients without form support cannot perform these operations. Use the
+local vault commands in that case. Ordinary searches and the dashboard exclude
+vault entries.
 
 An agent that cannot sign in through a browser (a Hermes in the cloud)
 gets an agent key instead: a random string starting `rk_` that the agent makes

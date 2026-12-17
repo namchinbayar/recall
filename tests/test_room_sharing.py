@@ -159,7 +159,7 @@ def test_a_member_works_in_the_hosts_room_and_nowhere_else_of_the_hosts(cluster,
     friend = at(FRIEND.database)
     rooms.join(friend, OWNER, rooms.invite(OWNER, OWNER, "claude", now=NOW)[0], now=NOW)
     seen = []
-    monkeypatch.setattr(tools.memory, "recent", lambda s, limit, room=None: seen.append((s.db_name, room)) or [])
+    monkeypatch.setattr(tools.memory, "recent", lambda s, limit, room=None, tag=None: seen.append((s.db_name, room)) or [])
     monkeypatch.setattr(tools.search, "search", lambda s, q, **kw: seen.append((s.db_name, kw["tags"])) or [])
     tools.run(friend, "list_memories", {"room": "claude"})
     tools.run(friend, "search_knowledge", {"query": "x", "room": "claude"})

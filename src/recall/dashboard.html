@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>recall</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--pane:#f4f6f8;--ink:#1c2533;--muted:#536175;--line:#dce1e8;--gold:#945000;--blue:#1b60a3;--green:#007257;--red:#ac283c}
+@media(prefers-color-scheme:dark){
+:root{--bg:#10141b;--pane:#191f29;--ink:#edf1f7;--muted:#a3afc1;--line:#303a48;--gold:#ffba4b;--blue:#83c1ff;--green:#72dec0;--red:#ff8b9e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:16px 20px 12px}
+header,form,nav,.row,.buttons{display:flex;align-items:center;gap:10px}
+header,.row{justify-content:space-between}
+h1{display:flex;align-items:center;gap:8px;font-size:22px;font-weight:650;letter-spacing:-.9px;margin:0}
+svg{color:var(--gold)}
+button,input,textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:9px;padding:6px 11px}
+button{cursor:pointer;font-weight:550;min-height:34px}
+button:hover{background:var(--pane);border-color:var(--muted)}
+button:disabled{opacity:.55;cursor:progress}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+input{min-width:0;width:135px}
+nav{gap:20px;margin-top:13px;border-bottom:1px solid var(--line)}
+nav button{border:0;border-radius:0;font-size:14px;padding:9px 1px;color:var(--muted);border-bottom:2px solid transparent}
+nav button[aria-pressed=true]{color:var(--ink);border-color:var(--gold)}
+small,footer,#status,time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+small{font-weight:500}
+#list{max-height:422px;overflow:auto;overscroll-behavior:contain;padding:0 6px 0 3px;scrollbar-width:thin}
+article{padding:15px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+article:last-child{border:0}
+b{font-weight:600}
+p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.row b{color:var(--blue);font-size:13px}
+.step b,.review b{color:var(--gold)}
+.confirmed b{color:var(--green)}
+time{flex:none}
+.buttons{flex-wrap:wrap;margin-top:10px;gap:7px}
+.buttons button{font-size:13px}
+.primary{background:var(--ink);color:var(--bg)}
+.primary:hover{background:var(--muted);color:var(--bg)}
+.danger{color:var(--red)}
+textarea{width:100%;resize:vertical;background:var(--bg);margin-top:9px}
+.session{margin-left:7px;border-left:1px solid var(--line);padding:13px 0 14px 20px;border-bottom:0;position:relative}
+.session:before{content:"";width:8px;height:8px;background:var(--blue);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--line);border-radius:50%;position:absolute;top:16px;left:-8px}
+.session p{font-weight:550}
+.session aside,.notice{background:var(--pane);border-radius:9px;padding:10px 13px;margin-top:9px}
+.session aside b{color:var(--gold);font-size:12px;display:block;margin-bottom:3px}
+footer{border-top:1px solid var(--line);padding-top:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#status:not(:empty){padding:9px 0;color:var(--gold)}
+details{margin-top:9px;color:var(--muted);font-size:13px}
+summary{cursor:pointer}
+@media(max-width:410px){main{padding:12px}nav{gap:13px}nav button{font-size:13px}input{width:105px}form{gap:5px}h1{font-size:19px}button{padding:6px 8px}}
+</style>
+<main>
+<header>
+<h1><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3a10 10 0 1 0 8 0M8 8a6 6 0 1 0 8 0M12 2v10"/><circle cx="12" cy="12" r="1"/></svg>recall</h1>
+<form><input id="project" placeholder="all projects" maxlength="48" aria-label="project name" autocomplete="off"><button>apply</button></form>
+</header>
+<nav aria-label="views"></nav>
+<div role="status" id="status">loading recall…</div>
+<section id="list" aria-label="results" tabindex="0"></section>
+<footer></footer>
+</main>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const list = $("#list"), statusLine = $("#status"), tabs = ["next steps","timeline","memories"];
+let data, view = 0, seq = 0, busy = false, asked = {};
+const pending = new Map();
+function send(message) {
+  parent.postMessage({jsonrpc:"2.0",...message},"*");
+}
+function rpc(method,params) {
+  return new Promise((resolve,reject)=>{
+    const id=++seq;
+    const timer=setTimeout(()=>{
+      pending.delete(id);
+      reject(new Error("No reply. Refresh before trying again."));
+    },45000);
+    pending.set(id,{resolve,reject,timer});
+    send({method,params,id});
+  });
+}
+function receive(result) {
+  const snapshot = result?._meta?.dashboard || result?.structuredContent?.dashboard;
+  if (!snapshot) return false;
+  data=snapshot;
+  $("#project").value=data.project||"";
+  statusLine.textContent="";
+  render();
+  return true;
+}
+addEventListener("message",event=>{
+  const m=event.data;
+  if (event.source!==parent || m?.jsonrpc!=="2.0") return;
+  if (m.method==="ui/notifications/tool-input") {
+    asked=m.params?.arguments||{};
+    return;
+  }
+  if (m.method==="ui/notifications/tool-result") {
+    // Some hosts pass the result on without its _meta. Ask for the data directly then.
+    if (!busy && !data && !receive(m.params)) load();
+    return;
+  }
+  const request=pending.get(m.id);
+  if (!request) return;
+  pending.delete(m.id);
+  clearTimeout(request.timer);
+  if (m.error) request.reject(new Error("Action unavailable or declined. Refresh to check the latest state."));
+  else request.resolve(m.result);
+});
+function el(tag,text,cls) {
+  const node=document.createElement(tag);
+  if(text!=null) node.textContent=text;
+  if(cls) node.className=cls;
+  return node;
+}
+function button(label,action,cls) {
+  const node=el("button",label,cls);
+  node.type="button";
+  node.onclick=action;
+  return node;
+}
+async function tool(name,args) {
+  const result=await rpc("tools/call",{name,arguments:args});
+  if(!result || result.isError) throw new Error(result?.content?.[0]?.text||"Action failed. Refresh to check.");
+  return result;
+}
+async function load() {
+  if(data||busy) return;
+  busy=true;
+  try {
+    const days=Number.isInteger(asked.days)?asked.days:7;
+    const result=await tool("show_dashboard",{days,...(asked.project?{project:asked.project}:{})});
+    if(!data && !receive(result)) throw new Error("Could not load the dashboard.");
+  } catch(error) {
+    if(!data) statusLine.textContent=error.message;
+  } finally {
+    busy=false;
+  }
+}
+async function update(name,args,project=data.project) {
+  if(busy) return;
+  busy=true;
+  const position=list.scrollTop;
+  document.querySelectorAll("button,input,textarea").forEach(n=>n.disabled=true);
+  statusLine.textContent=name?"saving…":"refreshing…";
+  let changed=false;
+  try {
+    if(name) {
+      const result=await tool(name,args);
+      changed=true;
+      if(name==="forget" && result.content?.[0]?.text?.startsWith("removed 0")) {
+        changed=false;
+        throw new Error("That memory has already changed. Refresh to check.");
+      }
+    }
+    const result=await tool("show_dashboard",{days:data.days,...(project?{project}:{})});
+    if(!receive(result)) throw new Error("Could not load the updated dashboard.");
+    if(name) {
+      list.scrollTop=position;
+      statusLine.textContent="saved";
+    }
+  } catch(error) {
+    statusLine.textContent=changed?"Saved. Refresh to load changes.":error.message;
+    if(changed) list.replaceChildren();
+  } finally {
+    busy=false;
+    document.querySelectorAll("button,input,textarea").forEach(n=>n.disabled=false);
+  }
+}
+$("form").onsubmit=e=>{
+  e.preventDefault();
+  if(data) update(null,null,$("#project").value.trim());
+};
+function controls(card,row,kind) {
+  const buttons=el("div",null,"buttons");
+  const cancel=()=>{buttons.remove();controls(card,row,kind)};
+  function confirm(label,action,style) {
+    buttons.replaceChildren(button(label,action,style),button("cancel",cancel));
+    buttons.lastChild.focus();
+  }
+  if(kind==="action") {
+    buttons.append(button("mark done",()=>confirm("confirm done",()=>update("close_open_item",{item:row.id}),"primary")));
+  } else {
+    buttons.append(button("edit",()=>{
+      const input=el("textarea");
+      input.value=row.text;
+      input.rows=4;
+      input.setAttribute("aria-label","correct this memory");
+      confirm("save correction",()=>{
+        const fact=input.value.trim();
+        if(!fact) return input.focus();
+        update("remember",{fact,replaces:row.id,confidence:"confirmed"});
+      },"primary");
+      buttons.prepend(input);
+      input.focus();
+    }),button("forget",()=>{
+      confirm("forget permanently",()=>update("forget",{source:row.id}),"danger");
+      buttons.prepend(el("small","Remove this record? This cannot be undone."));
+    },"danger"));
+  }
+  card.append(buttons);
+}
+function draw(row) {
+  const card=el("article"), heading=el("div",null,"row");
+  card.append(heading);
+  if(view===0) {
+    card.className=row.kind;
+    heading.append(el("b",row.action),el("time",row.date));
+    card.append(el("p",row.text),el("small",row.title));
+    controls(card,row,"action");
+  } else if(view===1) {
+    card.className="session";
+    heading.append(el("b",row.project||row.where),el("time",row.date));
+    card.append(el("p",row.title),el("small",row.items?row.items+" open":"no open items"));
+    if(row.decision) {
+      const aside=el("aside");
+      aside.append(el("b","decisions"),document.createTextNode(row.decision));
+      card.append(aside);
+    }
+  } else {
+    card.className=row.review.length?"review":row.confidence;
+    heading.append(el("b",[row.confidence,row.project].filter(Boolean).join(" · ")),el("time",row.date));
+    card.append(el("p",row.text));
+    if(row.review.length) {
+      const details=el("details",null,"notice");
+      details.append(el("summary","possible conflict · compare"));
+      for(const id of row.review) {
+        const other=data.memories.find(m=>m.id===id);
+        details.append(el("p",other?other.date+" · "+other.text:id));
+      }
+      card.append(details);
+    }
+    const refs=el("details");
+    refs.append(el("summary",row.copies.length?row.copies.length+1+" matching records":"source"),
+                el("p",[row.id,...row.copies].join("\n")));
+    card.append(refs);
+    controls(card,row,"memory");
+  }
+  return card;
+}
+function render() {
+  const rows=[data.actions,data.sessions,data.memories][view];
+  $("nav").replaceChildren(...tabs.map((label,i)=>{
+    const tab=button(label,()=>{view=i;statusLine.textContent="";render();$("nav").children[i].focus()});
+    tab.setAttribute("aria-pressed",i===view);
+    return tab;
+  }));
+  list.replaceChildren(...rows.map(draw));
+  if(!rows.length) list.append(el("p",["Nothing open in this window.","No sessions in this window.","No recent memories here."][view],"notice"));
+  list.scrollTop=0;
+  const total=data.counts[view];
+  const unit=total===1?["next step","session","memory"][view]:["next steps","sessions","memories"][view];
+  $("footer").replaceChildren(el("span",(rows.length<total?rows.length+" of ":"")+total+" "+unit),
+    el("span",view===2?"latest 100 records · edits affect one source":data.days===1?"past day":"past "+data.days+" days"));
+}
+new ResizeObserver(()=>send({method:"ui/notifications/size-changed",params:{height:Math.ceil($("main").getBoundingClientRect().height)}})).observe($("main"));
+rpc("ui/initialize",{appInfo:{name:"recall",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"})
+  .then(()=>{
+    send({method:"ui/notifications/initialized",params:{}});
+    setTimeout(load,4000);     // no result was passed on: fetch it
+  })
+  .catch(()=>{statusLine.textContent="Open this dashboard in a compatible chat."});
+</script>
+</html>
