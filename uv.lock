@@ -2325,7 +2325,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.20" },
     { name = "psutil", specifier = ">=6.0" },
     { name = "pydantic", specifier = ">=2.12" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
     { name = "pymongo", specifier = ">=4.10" },
     { name = "pypdf", specifier = ">=6.21.4" },
     { name = "python-dotenv", specifier = ">=1.0" },
