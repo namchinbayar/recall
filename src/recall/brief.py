@@ -26,6 +26,10 @@ def project_name(value: str | None) -> str | None:
 
 def folder_project(folder: str) -> str:
     parts = PurePath(folder.lower()).parts
+    for i in range(len(parts) - 1):                 # a worktree belongs to the checkout it was cut from
+        if parts[i:i + 2] == (".claude", "worktrees"):
+            parts = parts[:i]
+            break
     for root in ("projects", "repos", "src"):
         if root in parts and parts.index(root) + 1 < len(parts):
             return parts[parts.index(root) + 1]

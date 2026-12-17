@@ -148,9 +148,13 @@ async function update(name,args,project=data.project) {
   let changed=false;
   try {
     if(name) {
-      const result=await tool(name,args);
-      changed=true;
-      if(name==="forget" && result.content?.[0]?.text?.startsWith("removed 0")) {
+      let removed=name!=="forget";
+      for(const one of [].concat(args)) {     // a card of matching records forgets each of them
+        const result=await tool(name,one);
+        changed=true;
+        if(!result.content?.[0]?.text?.startsWith("removed 0")) removed=true;
+      }
+      if(!removed) {
         changed=false;
         throw new Error("That memory has already changed. Refresh to check.");
       }
@@ -196,8 +200,9 @@ function controls(card,row,kind) {
       buttons.prepend(input);
       input.focus();
     }),button("forget",()=>{
-      confirm("forget permanently",()=>update("forget",{source:row.id}),"danger");
-      buttons.prepend(el("small","Remove this record? This cannot be undone."));
+      const ids=[row.id,...row.copies];
+      confirm("forget permanently",()=>update("forget",ids.map(source=>({source}))),"danger");
+      buttons.prepend(el("small",(ids.length>1?"Remove these "+ids.length+" matching records?":"Remove this record?")+" This cannot be undone."));
     },"danger"));
   }
   card.append(buttons);
@@ -253,7 +258,7 @@ function render() {
   const total=data.counts[view];
   const unit=total===1?["next step","session","memory"][view]:["next steps","sessions","memories"][view];
   $("footer").replaceChildren(el("span",(rows.length<total?rows.length+" of ":"")+total+" "+unit),
-    el("span",view===2?"latest 100 records · edits affect one source":data.days===1?"past day":"past "+data.days+" days"));
+    el("span",view===2?"latest 100 records":data.days===1?"past day":"past "+data.days+" days"));
 }
 new ResizeObserver(()=>send({method:"ui/notifications/size-changed",params:{height:Math.ceil($("main").getBoundingClientRect().height)}})).observe($("main"));
 rpc("ui/initialize",{appInfo:{name:"recall",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"})
