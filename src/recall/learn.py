@@ -59,7 +59,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import db, embed, ingest, search, sync
+from . import db, embed, ingest, search, stale, sync
 from .agent import memory
 from .config import Settings, personal
 
@@ -394,7 +394,8 @@ class Store:
         the session notes of the last PROFILE_RECENT_DAYS days."""
         notes = self._notes(PROFILE_NOTES, PROFILE_NOTE_CHARS) + self._notes(PROFILE_PROJECTS, PROFILE_PROJECT_CHARS)
         recent = self.recent_sessions((now or datetime.now(timezone.utc)) - timedelta(days=PROFILE_RECENT_DAYS))
-        return self.recent_memories(80) + notes + ([recent] if recent else [])
+        now_used = current_setup()
+        return self.recent_memories(80) + notes + ([recent] if recent else []) + ([now_used] if now_used else [])
 
     def _notes(self, title_pattern: str, cap: int) -> list[Known]:
         notes: dict[str, Known] = {}
@@ -698,6 +699,18 @@ def material_hash(material: list[Known]) -> str:
     return h.hexdigest()[:16]
 
 
+def current_setup() -> Known | None:
+    """The current-setup file as one entry for the profile, or None without one."""
+    from . import current
+
+    try:
+        slots = current.load()
+    except current.Invalid:
+        return None
+    return Known("current-setup", current.summary(slots),
+                 f"What this machine uses now (source of truth: {current.path()})") if slots else None
+
+
 def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str], now: datetime, force: bool = False) -> str:
     """Rewrite the profile when what it is built from changed. Returns 'written', 'current', 'recent',
     'empty' or 'secret'."""
@@ -718,6 +731,8 @@ def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str],
         raise Declined("the profile came back empty")
     if sync.find_secret(text):
         return "secret"
+    if now_used := current_setup():     # word for word, so no rewording can make it wrong
+        text = f"{text}\n\n**{now_used.title}**\n{now_used.text}"
     store.set_state("profile", {"text": text, "hash": digest, "at": now, "written": now, "sources": len(material)})
     return "written"
 
@@ -768,6 +783,10 @@ def run_loop(settings: Settings, interval: int, idle: int, echo: Callable[[str],
             run_pass(store, learn, echo, idle=idle)
             if (did := refresh_profile(store, learn, datetime.now(timezone.utc))) in ("written", "secret"):
                 echo(f"  profile  {did}")
+            if stale.due(settings, now := datetime.now(timezone.utc)):
+                found = stale.run(settings, learn, now)
+                if found.written or found.new_names or found.fixed:
+                    echo(f"  stale    {len(found.flags)} stale mention(s), {len(found.new_names)} new old name(s), {len(found.fixed)} file(s) fixed")
         except Declined as exc:
             echo(f"learn: the model did not answer ({exc})")
         except Exception as exc:  # a database or network hiccup should not end the loop

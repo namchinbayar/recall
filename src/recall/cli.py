@@ -437,6 +437,49 @@ def learn_cmd(
         raise typer.Exit(1)
 
 
+@app.command(name="stale")
+def stale_cmd(
+    since: Annotated[str | None, typer.Option("--since", help="Read memories retired since then (36h, 30d, 2026-11-01) instead of since the last run.")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", "-n", help="Show what is stale; keep nothing and write no note.")] = False,
+    no_model: Annotated[bool, typer.Option("--no-model", help="Skip the model: only paths, units and old names already kept.")] = False,
+    no_fix: Annotated[bool, typer.Option("--no-fix", help="List what is stale; change no memory file.")] = False,
+    show_fixes: Annotated[bool, typer.Option("--fixes", help="List the changes made to memory files, newest first.")] = False,
+    undo: Annotated[str | None, typer.Option("--undo", help="Put back a file changed by the fix with this id.")] = None,
+) -> None:
+    """Find memory notes that name what is gone from this machine or was replaced, and list them as open items."""
+    from datetime import datetime, timezone
+
+    from . import learn, stale
+
+    settings = config.load()
+    if undo:
+        path = stale.undo(settings, undo)
+        typer.echo(f"put back {path}" if path else f"no fix {undo} (see `recall stale --fixes`)")
+        raise typer.Exit(0 if path else 1)
+    if show_fixes:
+        for f in stale.fixes(settings):
+            gone = "  (undone)" if f.get("undone") else ""
+            typer.echo(f"{f['id']}  {f['at']:%Y-%m-%d %H:%M}  {Path(f['path']).name}{gone}")
+            for e in f["edits"]:
+                typer.echo(f"    - {e['old'].strip()[:160]}\n    + {e['new'].strip()[:160]}")
+        return
+    now = datetime.now(timezone.utc)
+    ask = None if no_model else learn.make_learner()[0]
+    start = sessions_mod.parse_since(since, now) if since else None
+    result = stale.run(settings, ask, now, start, write=not dry_run, do_fix=not no_fix)
+    for f in result.fixed:
+        typer.echo(f"  {'would fix' if dry_run else 'fixed'} {Path(f['path']).name}" + ("" if dry_run else f" [{f['id']}]"))
+        for e in f["edits"]:
+            typer.echo(f"    - {e['old'].strip()[:160]}\n    + {e['new'].strip()[:160]}")
+    for n in result.new_names:
+        typer.echo(f"  old name  {n['old']} -> {n['new']}")
+    for f in sorted(result.flags, key=lambda f: (f.title.lower(), f.thing.lower())):
+        typer.echo(f"  {f.kind:<5} {f.title.split(': ', 1)[-1]}: {f.thing}" + (f"  ({f.why})" if f.why else ""))
+    note = "note written" if result.written else "note unchanged" if not dry_run else "dry run, nothing kept"
+    typer.echo(f"stale: {len(result.flags)} stale mention(s), {len(result.new_names)} new old name(s), "
+               f"{len(result.fixed)} file(s) {'to fix' if dry_run else 'fixed'}; {note}")
+
+
 @app.command(name="learned")
 def learned_cmd(
     retired: Annotated[bool, typer.Option("--retired", help="List memories that a newer fact replaced.")] = False,

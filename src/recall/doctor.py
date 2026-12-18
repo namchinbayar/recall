@@ -261,6 +261,27 @@ def check_note_sizes(settings: Settings) -> Check | None:
     return Check("note sizes", False, f"past {limit} KB: {named} (shorten with {hint})", warn=True)
 
 
+def check_current(load=None, verify=None) -> Check | None:
+    """The current-setup file against the machine: a check that no longer prints what the file
+    says means the file (or the machine) is wrong, and every assistant would be told the wrong
+    thing. None when there is no file."""
+    from . import current
+
+    try:
+        slots = (load or current.load)()
+    except current.Invalid as exc:
+        return Check("current setup", False, f"{current.path()} is broken: {exc}")
+    if not slots:
+        return None
+    results = (verify or current.verify)(slots)
+    bad = [r for r in results if not r.ok]
+    if not bad:
+        return Check("current setup", True, f"{len(results)} of {len(slots)} checked, all match")
+    named = "; ".join(f"{r.slot.job} is not {r.slot.value} ({r.output[:60] or 'no output'})" for r in bad[:3])
+    more = f" and {len(bad) - 3} more" if len(bad) > 3 else ""
+    return Check("current setup", False, f"{named}{more}: fix the machine or {current.path()}")
+
+
 def run(settings: Settings, restarts: dict | None = None, now: datetime | None = None) -> tuple[list[Check], dict]:
     """All checks, plus the restart counts to hand to the next run."""
     now = now or datetime.now(timezone.utc)
@@ -272,7 +293,7 @@ def run(settings: Settings, restarts: dict | None = None, now: datetime | None =
                    check_metrics(settings, now), check_events(settings, now), check_feedback(settings, now)]
         checks += [c for c in (check_note_sizes(settings),) if c]
     checks += [check_embeddings(settings), check_spool(now), check_vault_key()]
-    checks += [c for c in (check_assistant(), check_online()) if c]
+    checks += [c for c in (check_assistant(), check_online(), check_current()) if c]
     return checks, counts
 
 
