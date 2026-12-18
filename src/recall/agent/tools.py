@@ -235,7 +235,7 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
 
         if name == "forget":
             n = memory.forget(settings, args["source"])
-            return f"removed {n} memory", False
+            return f"removed {n} memor{'y' if n == 1 else 'ies'}", False
 
         if name == "list_memories":
             room = rooms.require(settings, args["room"]) if args.get("room") else None

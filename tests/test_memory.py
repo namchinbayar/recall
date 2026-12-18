@@ -158,3 +158,15 @@ def test_a_correction_retires_identical_copies_in_the_same_place_only(store):
     assert sources(retired) == {OLD, "memory:00000000000a"} and all(d["retired"]["by"] == new for d in retired.docs)
     assert sources(chunks) == {new, "memory:00000000000b", "memory:00000000000c", "note:abc"}   # the same words saved anew stay
     assert memory.restore(Settings(), "memory:00000000000a") == 1
+
+
+def test_forgetting_removes_identical_copies_in_the_same_place_only(store):
+    chunks, _ = store
+    words = "Sam's terminal is Alacritty."
+    for source, tags in [("memory:00000000000a", ["memory"]),                     # the same words again
+                         ("memory:00000000000b", ["memory", "project:work"]),     # another project
+                         ("memory:00000000000c", ["memory", "room", "room:team"])]:  # a room
+        chunks.insert_one({"source": source, "chunk_index": 0, "text": words, "tags": tags})
+    assert tools.run(Settings(), "forget", {"source": OLD}) == ("removed 2 memories", False)
+    assert sources(chunks) == {"memory:00000000000b", "memory:00000000000c"}
+    assert tools.run(Settings(), "forget", {"source": "memory:00000000000b"}) == ("removed 1 memory", False)

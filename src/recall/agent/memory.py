@@ -114,7 +114,9 @@ def _place(room: str | None) -> str:
 def forget(settings: Settings, source: str) -> int:
     if not source.startswith("memory:"):
         raise ValueError("forget only removes memory:* sources; use `recall rm` for others")
-    return db.chunks(settings).delete_many({"source": source}).deleted_count
+    # Identical copies show as one memory everywhere, so forgetting it removes them all.
+    gone = [source, *duplicates(settings, source)]
+    return db.chunks(settings).delete_many({"source": {"$in": gone}}).deleted_count
 
 
 def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: str | None = None) -> list[dict]:
