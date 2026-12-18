@@ -93,13 +93,18 @@ def usage(settings: Settings) -> Collection:
     return client(settings)[settings.db_name]["usage"]
 
 
+def stack(settings: Settings) -> Collection:
+    """The stack: what is used now for each job, with what it replaced (stack.py)."""
+    return client(settings)[settings.db_name]["stack"]
+
+
 def state(settings: Settings) -> Collection:
     """Small bookkeeping documents for `recall learn`: one per conversation, the profile, the import mark."""
     return client(settings)[settings.db_name]["learn_state"]
 
 
 TEXT_INDEX = {"mappings": {"dynamic": False, "fields": {
-    # Titles are also indexed for autocomplete, so the apps can suggest as he types (search.suggest).
+    # Titles are also indexed for autocomplete, so the apps can suggest as they type (search.suggest).
     # Only titles: autocomplete on the full text would grow the search process's memory, which is
     # what pushed the cluster to a bigger tier on 2026-12-02.
     "title": [

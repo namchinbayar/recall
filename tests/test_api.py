@@ -72,6 +72,8 @@ def calls(monkeypatch):
 
 
 EVERY_ROUTE = [
+    ("GET", "/api/v1/stack"), ("POST", "/api/v1/stack"), ("DELETE", "/api/v1/stack/terminal"),
+    ("GET", "/api/v1/stack/conflicts"), ("POST", "/api/v1/stack/conflicts"),
     ("GET", "/api/v1/me"), ("GET", "/api/v1/status"), ("GET", "/api/v1/search?q=x"), ("POST", "/api/v1/search"),
     ("POST", "/api/v1/suggest"), ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
     ("GET", "/api/v1/retired"), ("POST", f"/api/v1/retired/{MEMORY}/restore"), ("POST", "/api/v1/notes"),
@@ -400,3 +402,32 @@ def test_feedback_is_kept_with_who_gave_it(http, calls):
 def test_feedback_needs_a_source_and_a_yes_or_no(http, calls, body):
     assert http.post("/api/v1/feedback", json=body, headers=bearer()).status_code == 400
     assert calls == []
+
+
+def test_stack_rejects_unversioned_edits_and_old_deletes(http, monkeypatch):
+    from recall import db, stack
+    from test_stack import Fake
+
+    col = Fake()
+    monkeypatch.setattr(db, "stack", lambda _: col)
+    monkeypatch.setattr(api.mcp_server, "_settings", lambda: None)
+    path = "/api/v1/stack"
+    body = {"job": "terminal", "value": "Rio"}
+    added = http.post(path, json=body, headers=bearer()).json()["item"]
+    assert http.get(path, headers=bearer()).json()["items"] == [added]
+    body["value"] = "Ghostty"
+    assert http.post(path, json=body, headers=bearer()).status_code == 409
+    body["revision"] = added["revision"]
+    updated = http.post(path, json=body, headers=bearer()).json()["item"]
+    assert updated["was"] == ["Rio"]
+    assert http.post(path, json=dict(body, group="desktop"), headers=bearer()).status_code == 409
+    delete = path + "/terminal?revision="
+    assert http.delete(delete + added["revision"], headers=bearer()).status_code == 409
+    assert stack.get(None, "terminal").value == "Ghostty"
+    assert http.delete(delete + updated["revision"], headers=bearer()).status_code == 200
+
+
+def test_conflict_history_requires_forget(http):
+    r = http.post("/api/v1/stack/conflicts", headers=bearer(scope="recall:read recall:write"),
+                  json={"action": "historical", "id": "1"})
+    assert r.status_code == 403

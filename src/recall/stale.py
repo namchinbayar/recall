@@ -221,6 +221,19 @@ DATED = re.compile(r"\b\d{4}-\d\d-\d\d\b")
 STILL = re.compile(r"\b(since|now|currently|today|still)\b", re.I)
 
 
+def _stack_names(settings) -> list[dict]:
+    """Every earlier value in the stack (or in the old file, when the stack is empty)."""
+    from . import current, stack
+
+    try:
+        found = stack.old_names(settings)
+        if found or stack.initialized(settings):
+            return found
+    except Exception:
+        pass
+    return current.old_names(current.load())
+
+
 def _dated_record(line: str) -> bool:
     """A line that tells what happened on a day ("On 2026-10-17 Claude ran hyprctl") rightly names
     what was used then. A date with "since" or "now" states the present, and is still read."""
@@ -249,6 +262,60 @@ def name_flags(notes: list[Note], names: list[dict]) -> list[Flag]:
                                      Flag(note.source, note.title, entry["old"], "name", why, line.strip(),
                                           entry.get("auto", True)))
     return list(flags.values())
+
+
+def conflict_id(flag: Flag, text: str) -> str:
+    """A dismissal applies only to these words and this specific replacement."""
+    key = [flag.source, text, flag.thing.lower(), flag.why]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def conflicts(settings: Settings) -> list[dict]:
+    """Live, private memory candidates only. Never edit a synced file from the app."""
+    from . import stack, sync
+    from .agent import memory
+
+    names = stack.old_names(settings)
+    if not names:
+        return []
+    rows = db.chunks(settings).find(
+        {"tags": {"$all": ["memory"], "$nin": ["vault", "room", "recall-check"]}},
+        {"_id": 0, "source": 1, "tags": 1, "text": 1, "chunk_index": 1})
+    notes = [n for n in read_notes(list(rows)) if memory.MEMORY_ID.fullmatch(n.source)
+             and "memory" in n.tags and not any(t.startswith("room:") for t in n.tags)
+             and not sync.find_secret(n.text)]
+    texts = {n.source: n.text for n in notes}
+    dismissed = set((db.state(settings).find_one({"_id": "stack-dismissed"}) or {}).get("ids", []))
+    out = []
+    for flag in name_flags(notes, names):
+        text = texts[flag.source]
+        ident = conflict_id(flag, text)
+        out.append({"id": ident, "source": flag.source, "text": text, "old": flag.thing,
+                    "change": flag.why.replace(" -> ", " → ") or f"{flag.thing} was removed", "dismissed": ident in dismissed})
+    return out
+
+
+def resolve_conflict(settings: Settings, ident: str, action: str, fact: str | None) -> dict:
+    from . import stack
+    from .agent import memory
+
+    candidate = next((c for c in conflicts(settings) if c["id"] == ident), None)
+    if not candidate or candidate["dismissed"] != (action == "reopen"):
+        raise stack.Conflict()
+    source = candidate["source"]
+    if action == "correct":
+        if not fact or not fact.strip() or fact.strip() == candidate["text"].strip():
+            raise ValueError("Enter a changed memory.")
+        memory.remember(settings, fact, replaces=source)
+    elif action == "historical":
+        if not memory.retire(settings, source, "Kept as history from the stack inbox"):
+            raise stack.Conflict()
+    elif action in ("dismiss", "reopen"):
+        op = "$addToSet" if action == "dismiss" else "$pull"
+        db.state(settings).update_one({"_id": "stack-dismissed"}, {op: {"ids": ident}}, upsert=True)
+    else:
+        raise ValueError("Unknown review action.")
+    return {"resolved": ident}
 
 
 def retirements(settings: Settings, since: datetime) -> list[dict]:
@@ -457,19 +524,28 @@ def run(settings: Settings, ask: Callable[[str, str, dict | None], str] | None, 
     from . import current
 
     try:
-        sweep = names + current.old_names(current.load())
+        stack_names = _stack_names(settings)
+        protected = {n["old"].lower() for n in stack_names}
+        sweep = stack_names + [n for n in names if n["old"].lower() not in protected]
     except current.Invalid:
         sweep = names      # `recall doctor` reports the broken file
     notes = load_notes(settings)
     found_units = system_units() if units is True else (units or None)
-    flags = gone_flags(notes, units=found_units) + name_flags(notes, sweep)
+    dismissed = set((db.state(settings).find_one({"_id": "stack-dismissed"}) or {}).get("ids", []))
+
+    def scan(notes):
+        texts = {n.source: n.text for n in notes}
+        return gone_flags(notes, units=found_units) + [
+            f for f in name_flags(notes, sweep) if conflict_id(f, texts[f.source]) not in dismissed]
+
+    flags = scan(notes)
     fixed: list[dict] = []
     if ask and do_fix:
         fixed = fix(settings, notes, flags, ask, now, write)
         if write and fixed:     # look again at what was changed, so its items go now, not after the next sync
             changed = {e["path"] for e in fixed}
             notes = [Note(n.source, n.title, n.path.read_text(), n.tags) if n.path and str(n.path) in changed else n for n in notes]
-            flags = gone_flags(notes, units=found_units) + name_flags(notes, sweep)
+            flags = scan(notes)
     written = False
     if write:
         fields = {"names": names, "last_run": now, "count": len(flags)}

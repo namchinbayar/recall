@@ -246,21 +246,13 @@ def turn(settings: Settings, req: dict, record: Callable[[dict], str] | None = N
     return {"ok": True, "kept": (record or learn.Store(settings).record_turn)(doc)}
 
 
-_profile_cache: dict = {"at": 0.0, "value": None}
-
-
 def profile(settings: Settings, load: Callable[[Settings], dict | None] | None = None) -> dict:
-    """The standing profile, read from the database at most once a minute."""
+    """Read the current stack on each request, including changes from other devices."""
     from . import learn
 
-    now = time.monotonic()
-    if load is not None or now - _profile_cache["at"] > 60:
-        doc = (load or learn.profile)(settings)
-        value = {"text": doc["text"], "written": doc["written"].isoformat()} if doc else {"text": ""}
-        if load is not None:
-            return {"ok": True, **value}
-        _profile_cache.update(at=now, value=value)
-    return {"ok": True, **_profile_cache["value"]}
+    doc = (load or learn.profile)(settings)
+    value = {"text": doc["text"], "written": doc["written"].isoformat()} if doc else {"text": ""}
+    return {"ok": True, **value}
 
 
 def status(settings: Settings) -> dict:

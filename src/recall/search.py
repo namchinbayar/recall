@@ -448,7 +448,7 @@ def search(
 #
 # The apps ask for these on every pause in typing, so they use the text index alone: no embedding,
 # no reranker (both are billed per call), and the cluster answers them from memory it already has.
-# The full search above still runs when he presses search.
+# The full search above still runs when they press search.
 
 SUGGEST_LIMIT = 8
 SUGGEST_MIN_CHARS = 3       # two letters matched almost every title in a live try on 2026-12-12

@@ -35,7 +35,7 @@ async def test_tool_list_and_hints():
         "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "invite_to_room", "join_room", "leave_room",
         "room_members", "remove_from_room", "list_sources", "save_url_or_file",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
-        "open_items", "close_open_item", "reopen_open_item",
+        "open_items", "close_open_item", "reopen_open_item", "stack", "set_stack",
     }
     assert tools["search"].annotations.read_only_hint is True
     assert tools["open_items"].annotations.read_only_hint is True

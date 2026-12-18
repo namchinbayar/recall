@@ -28,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import accounts, db, ingest, mcp_server, online, openitems, search
+from . import accounts, db, ingest, mcp_server, online, openitems, search, stack, stale
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -322,6 +322,25 @@ def do_open_closed(limit: int) -> dict:
     } for r in openitems.Store(mcp_server._settings()).recent(limit)]}
 
 
+def do_stack() -> dict:
+    found = stack.items(mcp_server._settings())
+    checked = [i.result["at"] for i in found if i.result and not i.result.get("pending") and i.result.get("at")]
+    return {"items": [i.public() for i in found], "checked": _when(max(checked)) if checked else None}
+
+
+def do_stack_set(job: str, value: str, check: str | None, expect: str | None,
+                 group: str | None, revision: str) -> dict:
+    item = stack.set_value(mcp_server._settings(), job, value, "app", check=check, expect=expect,
+                           group=group, revision=revision)
+    return {"item": item.public()}
+
+
+def do_stack_remove(ident: str, revision: str) -> dict:
+    if not stack.remove(mcp_server._settings(), ident, "app", revision=revision):
+        raise stack.Conflict()
+    return {"removed": ident}
+
+
 def do_profile() -> dict:
     from . import learn
 
@@ -383,6 +402,8 @@ def register(server, verifier) -> None:
                     if exc.status == 401:
                         headers["WWW-Authenticate"] = "Bearer"
                     return JSONResponse({"error": exc.message}, status_code=exc.status, headers=headers)
+                except stack.Conflict as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=409, headers=headers)
                 except ValueError as exc:       # the data layer's own refusals (an empty fact, a wrong id)
                     return JSONResponse({"error": str(exc)}, status_code=400, headers=headers)
                 except Exception:
@@ -544,6 +565,53 @@ def register(server, verifier) -> None:
     @route("/open/{id}/reopen", "POST", WRITE)
     async def open_reopen(request: Request) -> dict:
         return await run(do_open_reopen, _open_id(request))
+
+    @route("/stack", "GET", READ)
+    async def stack_list(request: Request) -> dict:
+        return await run(do_stack)
+
+    @route("/stack", "POST", WRITE)
+    async def stack_set(request: Request) -> dict:
+        body = await _body(request)
+        return await run(do_stack_set, _text(body, "job", stack.MAX_JOB), _text(body, "value", stack.MAX_VALUE),
+                         _optional(body, "check", stack.MAX_CHECK), _optional(body, "expect", stack.MAX_VALUE),
+                         _optional(body, "group", stack.MAX_GROUP), _optional(body, "revision", 32) or "new")
+
+    @route("/stack/conflicts", "GET", READ)
+    async def stack_inbox(request: Request) -> dict:
+        return {"items": await run(stale.conflicts, mcp_server._settings())}
+
+    @route("/stack/conflicts", "POST", WRITE)
+    async def stack_review(request: Request) -> dict:
+        body = await _body(request)
+        action = _text(body, "action", 16)
+        if action == "historical" and FORGET not in request.state.access.scopes:
+            raise Refused(403, "moving a memory to Retired needs recall:forget")
+        return await run(stale.resolve_conflict, mcp_server._settings(), _text(body, "id", 64), action,
+                         _optional(body, "fact", MAX_FACT))
+
+    @route("/stack/{id}", "DELETE", WRITE)
+    async def stack_remove(request: Request) -> dict:
+        revision = request.query_params.get("revision")
+        if not revision:
+            raise stack.Conflict()
+        return await run(do_stack_remove, _stack_id(request), revision)
+
+
+def _stack_id(request: Request) -> str:
+    ident = request.path_params["id"]
+    if not stack.ID.match(ident):
+        raise Refused(400, "a stack id looks like password-manager")
+    return ident
+
+
+def _optional(body: dict, name: str, limit: int) -> str | None:
+    value = body.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise Refused(400, f"{name} is text of up to {limit} characters")
+    return value
 
 
 def _open_id(request: Request) -> str:

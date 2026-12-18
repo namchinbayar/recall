@@ -261,25 +261,53 @@ def check_note_sizes(settings: Settings) -> Check | None:
     return Check("note sizes", False, f"past {limit} KB: {named} (shorten with {hint})", warn=True)
 
 
-def check_current(load=None, verify=None) -> Check | None:
-    """The current-setup file against the machine: a check that no longer prints what the file
-    says means the file (or the machine) is wrong, and every assistant would be told the wrong
-    thing. None when there is no file."""
-    from . import current
+def check_current(settings: Settings | None = None, load=None, verify=None) -> Check | None:
+    """The stack (what this machine uses now) against the machine: a check that no longer prints what the
+    stack says means the stack (or the machine) is wrong, and every assistant would be told the
+    wrong thing. With settings, the stack comes from the database: the old file is imported into
+    it once, each result is kept with its job for the apps, and the file is rewritten as a copy.
+    None when there is nothing to check."""
+    from . import current, stack
 
+    items = None
     try:
-        slots = (load or current.load)()
+        if settings is not None and load is None:
+            items = stack.items(settings)
+            if not items and not stack.initialized(settings):
+                legacy = current.load()
+                if not legacy:
+                    return None
+                stack.import_slots(settings, legacy)
+                items = stack.items(settings)
+            slots = [i.slot() for i in items]
+        else:
+            slots = (load or current.load)()
     except current.Invalid as exc:
         return Check("current setup", False, f"{current.path()} is broken: {exc}")
+    except Exception as exc:
+        return Check("current setup", False, f"could not load the stack ({type(exc).__name__})")
+    results = (verify or current.verify_local)(slots)
+    if items is not None:
+        try:
+            stack.record(settings, results)
+            copy = stack.export(items)
+            where = current.path()
+            if not where.is_file() or where.read_text() != copy:
+                current.write_local(where, copy)
+        except Exception as exc:
+            return Check("current setup", False, f"could not save checks or file copy ({type(exc).__name__})")
     if not slots:
         return None
-    results = (verify or current.verify)(slots)
-    bad = [r for r in results if not r.ok]
+    pending = [r.slot.job for r in results if r.pending]
+    bad = [r for r in results if not r.ok and not r.pending]
+    if pending and not bad:
+        return Check("current setup", False, "needs local approval: " + ", ".join(pending)
+                     + " (recall stack approve <job>)", warn=True)
     if not bad:
         return Check("current setup", True, f"{len(results)} of {len(slots)} checked, all match")
     named = "; ".join(f"{r.slot.job} is not {r.slot.value} ({r.output[:60] or 'no output'})" for r in bad[:3])
     more = f" and {len(bad) - 3} more" if len(bad) > 3 else ""
-    return Check("current setup", False, f"{named}{more}: fix the machine or {current.path()}")
+    return Check("current setup", False, f"{named}{more}: fix the machine or the stack in the recall app")
 
 
 def run(settings: Settings, restarts: dict | None = None, now: datetime | None = None) -> tuple[list[Check], dict]:
@@ -293,7 +321,7 @@ def run(settings: Settings, restarts: dict | None = None, now: datetime | None =
                    check_metrics(settings, now), check_events(settings, now), check_feedback(settings, now)]
         checks += [c for c in (check_note_sizes(settings),) if c]
     checks += [check_embeddings(settings), check_spool(now), check_vault_key()]
-    checks += [c for c in (check_assistant(), check_online(), check_current()) if c]
+    checks += [c for c in (check_assistant(), check_online(), check_current(settings)) if c]
     return checks, counts
 
 

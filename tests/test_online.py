@@ -119,7 +119,7 @@ async def test_online_offers_every_tool_except_the_local_only_one(settings):
         "profile", "catch_up", "search", "remember", "forget", "feedback", "list_memories", "create_room", "list_rooms", "invite_to_room", "join_room", "leave_room",
         "room_members", "remove_from_room", "list_sources",
         "save_note", "recent_events", "metrics_summary", "metrics_manual", "record_metric",
-        "open_items", "close_open_item", "reopen_open_item",
+        "open_items", "close_open_item", "reopen_open_item", "stack", "set_stack",
         "vault_list", "vault_get", "vault_save", "show_dashboard",
     }
     assert "save_url_or_file" in {fn.__name__ for fn, scope, _ in mcp_server.TOOLS if scope is None}

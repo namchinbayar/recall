@@ -88,6 +88,26 @@ const closedItems = [
 		quote: "Pushed the branch.", by: "session:demo-1", at: ago(200), title: "Earlier work on the Home page" },
 ];
 
+const stackJobs = [
+	{ id: "password-manager", job: "password manager", value: "1Password", group: "accounts", check: "test -S ~/.1password/agent.sock && echo 1Password", expect: "1Password",
+		since: ago(60 * 24 * 18), by: "imported", was: ["Proton Pass"], history: [{ value: "Proton Pass", since: ago(60 * 24 * 40), until: ago(60 * 24 * 18), by: "app" }],
+		result: { ok: true, output: "1Password", at: ago(4) } },
+	{ id: "terminal", job: "terminal", value: "Ghostty", group: "desktop", check: "grep -i 'Mod+Return' ~/.config/niri/dms/binds.kdl", expect: "ghostty",
+		since: ago(60 * 3), by: "assistant", was: ["WezTerm", "Rio"], history: [
+			{ value: "WezTerm", since: ago(60 * 24 * 50), until: ago(60 * 3), by: "app" }, { value: "Rio", since: null, until: null, by: "imported" }],
+		result: { ok: false, output: "Mod+Return { spawn \"wezterm\"; }", at: ago(4) } },
+	{ id: "browser", job: "browser", value: "Brave Origin Beta", group: "desktop", check: "", expect: "", since: ago(60 * 24 * 30), by: "imported",
+		was: ["Google Chrome Beta"], history: [{ value: "Google Chrome Beta", since: null, until: null, by: "imported" }], result: null },
+	{ id: "main-calendar", job: "main calendar", value: "iCloud \"Calendar\" on you@example.com", group: "", check: "", expect: "",
+		since: ago(60 * 24 * 4), by: "imported", was: [], history: [], result: null },
+];
+
+for (const job of stackJobs) job.revision = "0";
+const conflicts = [
+	{ id: "1", change: "WezTerm → Ghostty", text: "The terminal shortcut opens WezTerm.", dismissed: false },
+	{ id: "2", change: "Proton Pass → 1Password", text: "Use Proton Pass for logins.", dismissed: false },
+];
+
 async function sample(method, url, body) {
 	const path = url.pathname.slice("/api/v1".length);
 	const q = url.searchParams;
@@ -104,6 +124,38 @@ async function sample(method, url, body) {
 		return [200, { days: Math.min(Number(q.get("days") ?? 14), 90), total: notes.reduce((sum, n) => sum + n.items.length, 0), notes, kinds, hidden }];
 	}
 	if (method === "GET" && path === "/open/closed") return [200, { closed: closedItems }];
+	if (method === "GET" && path === "/stack/conflicts") return [200, { items: conflicts }];
+	if (method === "POST" && path === "/stack/conflicts") {
+		const index = conflicts.findIndex((c) => c.id === body.id);
+		if (index < 0) return [409, { error: "Reload the inbox." }];
+		if (["dismiss", "reopen"].includes(body.action)) conflicts[index].dismissed = body.action === "dismiss";
+		else conflicts.splice(index, 1);
+		return [200, { resolved: body.id }];
+	}
+	if (method === "GET" && path === "/stack") return [200, { items: stackJobs, checked: ago(4) }];
+	if (method === "POST" && path === "/stack") {
+		const id = String(body?.job ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+		if (!id || !String(body?.value ?? "").trim()) return [400, { error: "the job and the value are needed" }];
+		let job = stackJobs.find((j) => j.id === id);
+		if (body.revision !== (job?.revision ?? "new")) return [409, { error: "Reload the stack." }];
+		if (!job) stackJobs.push(job = { id, job: body.job, value: body.value, group: "", check: "", expect: "", since: ago(0), by: "app", was: [], history: [], result: null });
+		else if (job.value !== body.value) {
+			job.history.unshift({ value: job.value, since: job.since, until: ago(0), by: job.by });
+			job.was = [...new Set(job.history.map((h) => h.value).filter((v) => v !== body.value))];
+			Object.assign(job, { value: body.value, since: ago(0), by: "app", result: null });
+		}
+		if (body.check != null) Object.assign(job, { check: body.check, expect: body.expect ?? "", result: null });
+		job.revision = String(Number(job.revision ?? "0") + 1);
+		if (body.group != null) job.group = body.group;
+		return [200, { item: job }];
+	}
+	if (method === "DELETE" && path.startsWith("/stack/")) {
+		const at = stackJobs.findIndex((j) => j.id === decodeURIComponent(path.slice(7)));
+		if (at < 0) return [404, { error: "no such job on the stack" }];
+		if (q.get("revision") !== stackJobs[at].revision) return [409, { error: "Reload the stack." }];
+		stackJobs.splice(at, 1);
+		return [200, { removed: true }];
+	}
 	if (method === "POST" && /^\/open\/[^/]+\/done$/.test(path)) {
 		const ident = decodeURIComponent(path.split("/")[2]);
 		const found = openNotes.flatMap((n) => n.items.map((i) => ({ ...i, title: n.title }))).find((i) => i.id === ident);

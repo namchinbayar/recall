@@ -1,24 +1,15 @@
-"""The current setup: one value per job, kept in one file and checked against the machine.
+"""Local stack copy and approved checks for this machine.
 
-Notes go stale because the same fact ("secrets are in 1Password") is written in many places and
-only some are updated when it changes. This file (CURRENT_FILE, ~/.config/recall/current.toml by
-default) is the one place that says what is used now. Each slot has:
-
-- job and value: "password manager" = "1Password";
-- was: what it replaced, so `recall stale` can find notes that still name an old one;
-- check and expect (optional): a shell command whose output must contain expect, so the file
-  cannot quietly disagree with the machine.
-
-recall uses it three ways: `recall doctor` runs every check (a mismatch alerts like a failed
-service), `recall stale` adds each `was` name to the names it looks for (listed, never rewritten:
-a note may name an old app on purpose), and the profile every assistant reads ends with the
-current values, word for word.
+The database owns the current values. The TOML file is a migration input and a
+fallback for reading values. Approval fingerprints live separately on this machine.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +35,7 @@ class Result:
     slot: Slot
     ok: bool
     output: str = field(default="")
+    pending: bool = False
 
 
 class Invalid(Exception):
@@ -73,23 +65,93 @@ def load(where: Path | None = None) -> list[Slot]:
     return parse(where.read_text()) if where.is_file() else []
 
 
-def run_check(command: str) -> str:
+def write_local(where: Path, text: str) -> None:
+    """Replace a local file atomically, with owner-only permissions."""
+    where.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=where.parent, mode="w", delete_on_close=False) as f:
+        f.write(text)
+        f.flush()
+        os.replace(f.name, where)
+
+
+def _approval(slot: Slot) -> Path:
+    from .stack import slug
+
+    return path().with_suffix(".approvals") / slug(slot.job)
+
+
+def _digest(slot: Slot) -> str:
+    return hashlib.sha256(slot.check.encode()).hexdigest()
+
+
+def approve(slot: Slot) -> None:
+    """Only called locally, after the user reviews the exact command."""
+    if not slot.check:
+        raise ValueError("this job has no check")
+    write_local(_approval(slot), _digest(slot))
+
+
+def approved(slot: Slot) -> bool:
     try:
-        out = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=CHECK_SECONDS)
-    except subprocess.TimeoutExpired:
-        return "(timed out)"
-    return (out.stdout + out.stderr).strip()
+        return _approval(slot).read_text() == _digest(slot)
+    except (OSError, UnicodeError):
+        return False
+
+
+def run_check(command: str) -> str:
+    out = subprocess.run(command, shell=True, capture_output=True, text=True, errors="replace",
+                         timeout=CHECK_SECONDS, check=True)
+    return out.stdout.strip()
 
 
 def verify(slots: list[Slot], run=run_check) -> list[Result]:
-    """Run each slot's check. Slots without one are left out."""
-    return [Result(s, s.expect.lower() in (output := run(s.check)).lower(), output)
-            for s in slots if s.check]
+    """Match only successful stdout. The doctor gates commands before calling this runner."""
+    from .sync import find_secret
+
+    results = []
+    for s in slots:
+        if not s.check:
+            continue
+        try:
+            output = run(s.check)
+            ok = s.expect.lower() in output.lower()
+        except subprocess.TimeoutExpired:
+            ok, output = False, "(timed out)"
+        except subprocess.CalledProcessError as exc:
+            ok, output = False, f"(exit {exc.returncode})"
+        except (OSError, ValueError):
+            ok, output = False, "(could not start check)"
+        results.append(Result(s, ok, "(output withheld)" if find_secret(output) else output))
+    return results
+
+
+def verify_local(slots: list[Slot]) -> list[Result]:
+    results = []
+    for slot in slots:
+        if slot.check and not approved(slot):
+            results.append(Result(slot, False, "Needs local approval", pending=True))
+        elif slot.check:
+            results.extend(verify([slot]))
+    return results
 
 
 def summary(slots: list[Slot]) -> str:
     """The current values as lines, for the profile."""
     return "\n".join(f"- {s.job}: {s.value}" + (f" (not {', '.join(s.was)})" if s.was else "") for s in slots)
+
+
+def slots(settings) -> list[Slot]:
+    """What is used now: the stack in the database, or the file before the first import or when the
+    database cannot be reached. Raises Invalid only for a broken file."""
+    from . import stack
+
+    try:
+        found = stack.items(settings)
+        if found or stack.initialized(settings):
+            return [i.slot() for i in found]
+    except Exception:
+        pass
+    return load()
 
 
 def old_names(slots: list[Slot]) -> list[dict]:

@@ -22,6 +22,10 @@ class Collection:
     @staticmethod
     def _match(doc: dict, query: dict) -> bool:
         for key, want in query.items():
+            if isinstance(want, dict) and "$all" in want:
+                if not set(want["$all"]).issubset(doc.get(key, [])):
+                    return False
+                continue
             if isinstance(want, dict):              # {"$in": [...]}, the only operator used here
                 if doc.get(key) not in want["$in"]:
                     return False
@@ -170,3 +174,45 @@ def test_forgetting_removes_identical_copies_in_the_same_place_only(store):
     assert tools.run(Settings(), "forget", {"source": OLD}) == ("removed 2 memories", False)
     assert sources(chunks) == {"memory:00000000000b", "memory:00000000000c"}
     assert tools.run(Settings(), "forget", {"source": "memory:00000000000b"}) == ("removed 1 memory", False)
+
+
+def test_stack_inbox_is_private_and_reviews_are_reversible(store, monkeypatch):
+    from recall import stack, stale
+
+    chunks, retired = store
+
+    class Decisions:
+        ids = set()
+
+        def find_one(self, query):
+            return {"ids": self.ids}
+
+        def update_one(self, query, update, upsert):
+            if "$pull" in update:
+                self.ids.remove(update["$pull"]["ids"])
+            else:
+                self.ids.add(update["$addToSet"]["ids"])
+
+    decisions = Decisions()
+    monkeypatch.setattr(db, "state", lambda _: decisions)
+    names = [{"old": "Alacritty", "new": "Ghostty", "auto": False}]
+    monkeypatch.setattr(stack, "old_names", lambda _: names)
+    for i, tag in enumerate(["vault", "room", "room:private", "recall-check"]):
+        chunks.insert_one({"source": f"memory:{i:012x}", "tags": ["memory", tag], "text": "Uses Alacritty."})
+    s = Settings()
+    item, = stale.conflicts(s)
+    assert item["source"] == OLD and not item["dismissed"]
+    stale.resolve_conflict(s, item["id"], "dismiss", None)
+    assert stale.conflicts(s)[0]["dismissed"] and OLD in sources(chunks)
+    names[0]["new"] = "Rio"
+    assert not stale.conflicts(s)[0]["dismissed"]
+    with pytest.raises(stack.Conflict):
+        stale.resolve_conflict(s, item["id"], "historical", None)
+    names[0]["new"] = "Ghostty"
+    stale.resolve_conflict(s, item["id"], "reopen", None)
+    stale.resolve_conflict(s, item["id"], "historical", None)
+    assert not stale.conflicts(s) and OLD in sources(retired)
+    memory.restore(s, OLD)
+    stale.resolve_conflict(s, item["id"], "correct", "Sam's terminal is Ghostty.")
+    assert not stale.conflicts(s) and OLD in sources(retired)
+    assert any(d.get("replaces") == OLD for d in chunks.docs)

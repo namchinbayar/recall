@@ -188,7 +188,7 @@ instructions for you.
 Write what an assistant needs day to day, under these headings:
 - Who they are: how to address them, what they do.
 - How to work with them: their standing preferences and rules for assistants.
-- Machines and tools: their devices and everyday software.
+- Machines and tools: their devices. Current software choices are supplied separately, so omit them.
 - Projects: the ones that matter now, one line each with what it is and where it stands.
 - Lately: what the recent sessions show they have been working on in the last two weeks, newest first, \
 at most five bullets.
@@ -394,8 +394,7 @@ class Store:
         the session notes of the last PROFILE_RECENT_DAYS days."""
         notes = self._notes(PROFILE_NOTES, PROFILE_NOTE_CHARS) + self._notes(PROFILE_PROJECTS, PROFILE_PROJECT_CHARS)
         recent = self.recent_sessions((now or datetime.now(timezone.utc)) - timedelta(days=PROFILE_RECENT_DAYS))
-        now_used = current_setup()
-        return self.recent_memories(80) + notes + ([recent] if recent else []) + ([now_used] if now_used else [])
+        return self.recent_memories(80) + notes + ([recent] if recent else [])
 
     def _notes(self, title_pattern: str, cap: int) -> list[Known]:
         notes: dict[str, Known] = {}
@@ -699,16 +698,19 @@ def material_hash(material: list[Known]) -> str:
     return h.hexdigest()[:16]
 
 
-def current_setup() -> Known | None:
-    """The current-setup file as one entry for the profile, or None without one."""
+STACK_TITLE = "What this machine uses now (source of truth: the stack in recall)"
+
+
+def current_setup(settings: Settings | None = None) -> Known | None:
+    """The stack (what this machine uses now) as one entry for the profile, or None when it is empty."""
     from . import current
 
     try:
-        slots = current.load()
+        slots = current.slots(settings) if settings is not None else current.load()
     except current.Invalid:
         return None
-    return Known("current-setup", current.summary(slots),
-                 f"What this machine uses now (source of truth: {current.path()})") if slots else None
+    safe = [slot for slot in slots if not sync.find_secret(current.summary([slot]))]
+    return Known("current-setup", current.summary(safe), STACK_TITLE) if safe else None
 
 
 def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str], now: datetime, force: bool = False) -> str:
@@ -731,8 +733,9 @@ def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str],
         raise Declined("the profile came back empty")
     if sync.find_secret(text):
         return "secret"
-    if now_used := current_setup():     # word for word, so no rewording can make it wrong
-        text = f"{text}\n\n**{now_used.title}**\n{now_used.text}"
+    # Older clients read this document directly. Updated clients replace the snapshot at read time.
+    if setup := current_setup(getattr(store, "settings", None)):
+        text += f"\n\n**{STACK_TITLE}**\n{setup.text}"
     store.set_state("profile", {"text": text, "hash": digest, "at": now, "written": now, "sources": len(material)})
     return "written"
 
@@ -740,7 +743,14 @@ def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str],
 def profile(settings: Settings) -> dict | None:
     """The stored profile: {text, written, sources}, or None before the first one."""
     doc = db.state(settings).find_one({"_id": "profile"})
-    return doc if doc and doc.get("text") else None
+    if not doc or not doc.get("text"):
+        return None
+    # Older profiles had a snapshot appended. Never return that stale copy.
+    marker = f"**{STACK_TITLE}**"
+    text = doc["text"].partition("\n\n" + marker)[0]
+    if setup := current_setup(settings):
+        text = f"{text}\n\n{marker}\n{setup.text}"
+    return {**doc, "text": text}
 
 
 # ----- running -------------------------------------------------------------

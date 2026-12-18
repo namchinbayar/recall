@@ -1024,6 +1024,286 @@ function closedRow(row, after) {
 			el("button", { class: "button quiet", type: "button", "aria-describedby": textId, onclick: reopen }, "Reopen")));
 }
 
+// ----- stack: what this machine uses now ----------------------------------------------
+// One value per job. The value it replaces is kept with the dates it was used, and the machine checks
+// the ones that have a check every ten minutes (`recall doctor`). Every assistant reads this list.
+
+const stackHref = (id) => `/stack/job?${new URLSearchParams({ id })}`;
+const SET_BY = { app: "the app", assistant: "an assistant", cli: "the command line", imported: "the old file" };
+
+/** Whether the machine agreed at the last check, as a dot colour and words. */
+function checkState(job) {
+	if (!job.check) return { tone: "none", text: "no check" };
+	if (job.status === "approval") return { tone: "attention", text: "needs approval on this machine" };
+	if (job.status === "stale") return { tone: "attention", text: "check overdue" };
+	if (!job.result) return { tone: "wait", text: "not checked yet" };
+	if (job.result.ok) return { tone: "ok", text: "the machine agrees" };
+	return { tone: "bad", text: "the machine disagrees" };
+}
+
+function checkLabel(job, state) {
+	const at = job.status !== "approval" && job.result?.at;
+	return at ? `${state.text} · ${day(at)} at ${clock(at)}` : state.text;
+}
+
+function stackRow(job) {
+	const state = checkState(job);
+	return el("li", { class: "stack-row" },
+		el("a", { href: stackHref(job.id) },
+			el("span", { class: `dot dot-${state.tone}`, "aria-hidden": "true" }),
+			el("span", { class: "stack-main" },
+				el("span", { class: "label" }, job.job),
+				el("span", { class: "stack-value" }, job.value),
+				job.was.length ? el("span", { class: "small muted" }, `was ${job.was.join(", ")}`) : null,
+				job.check ? el("span", { class: "small muted" }, checkLabel(job, state)) : null)));
+}
+
+/** A labelled text field. */
+function field(label, props) {
+	const id = `f-${props.name}`;
+	const { multiline, value, ...rest } = props;
+	const input = multiline
+		? el("textarea", { id, autocomplete: "off", ...rest }, value ?? "")   // a textarea's text is its content
+		: el("input", { id, type: "text", autocomplete: "off", value, ...rest });
+	return el("div", { class: "field" }, el("label", { for: id }, label), input);
+}
+
+/** Send one change to the stack; returns the job as recall now has it, or null when it failed. */
+async function setStack(body, button) {
+	if (!busy(button, true)) return null;
+	try {
+		return (await api("/stack", { method: "POST", body })).item;
+	} catch (error) {
+		if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		return null;
+	} finally {
+		busy(button, false);
+	}
+}
+
+function addJobForm() {
+	const add = el("button", { class: "button", type: "submit" }, "Add");
+	const form = el("form", { class: "stack-form" },
+		field("Job", { name: "job", placeholder: "e.g. terminal", maxlength: "60", required: true }),
+		field("Uses", { name: "value", placeholder: "e.g. Ghostty", maxlength: "120", required: true }),
+		add);
+	form.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const data = new FormData(form);
+		const job = await setStack({ revision: "new", job: data.get("job").trim(), value: data.get("value").trim() }, add);
+		if (job) navigate(stackHref(job.id));
+	});
+	return el("details", { class: "stack-add" }, el("summary", {}, "Add a job"), form);
+}
+
+const STACK_VIEW = "recall-stack-view"; // list or cards, as last chosen on this device
+
+/** The jobs by group, groups in the order their first job was added; jobs without one last. */
+function stackGroups(jobs) {
+	const groups = new Map();
+	for (const job of jobs) {
+		const name = job.group || "other";
+		if (!groups.has(name)) groups.set(name, []);
+		groups.get(name).push(job);
+	}
+	const other = groups.get("other");
+	if (other) { groups.delete("other"); groups.set("other", other); }
+	return [...groups];
+}
+
+function stackCards(jobs) {
+	return el("div", { class: "stack-cards" }, stackGroups(jobs).map(([name, members]) => {
+		const bad = members.filter((job) => checkState(job).tone === "bad").length;
+		return win({ name, tone: bad ? "gold" : "blue", count: bad ? `${bad} disagree` : count(members.length), heading: "h2", cls: "stack-card" },
+			el("ul", { class: "stack-list", role: "list" }, members.map(stackRow)));
+	}));
+}
+
+async function stackPage({ params, paint }) {
+	document.title = "Stack · recall";
+	const asked = params.get("view");
+	if (asked === "list" || asked === "cards") localStorage.setItem(STACK_VIEW, asked);
+	const view = asked === "list" || asked === "cards" ? asked : localStorage.getItem(STACK_VIEW) === "cards" ? "cards" : "list";
+	paint(page("stack", "blue", null, wait()));
+	const data = await api("/stack");
+	const jobs = data.items ?? [];
+	const bad = jobs.filter((job) => checkState(job).tone === "bad");
+	paint(page("stack", "blue", plural(jobs.length, "job"),
+		el("p", { class: "small muted" }, "What this machine uses now. The machine runs approved checks every ten minutes. Checks older than 30 minutes are overdue."),
+		el("a", { class: "stack-inbox", href: "/stack/conflicts" }, "Review memory conflicts →"),
+		jobs.length ? chips(view, [["list", "List"], ["cards", "Cards"]], (value) => `/stack?view=${value}`, "View") : null,
+		bad.length ? el("div", { class: "notice", "data-error": true },
+			el("p", {}, el("strong", {}, `The machine disagrees about ${bad.map((job) => job.job).join(", ")}.`),
+				" Change the machine, or change the value here.")) : null,
+		!jobs.length
+			? empty("Nothing is on the stack yet. Add a job: what it is for and what you use for it.")
+			: view === "cards" ? stackCards(jobs) : el("ul", { class: "stack-list", role: "list" }, jobs.map(stackRow)),
+		addJobForm(),
+		el("p", { class: "small muted" }, data.checked ? `Last checked ${day(data.checked)} at ${clock(data.checked)}.` : "The machine has not checked anything yet.")));
+}
+
+function conflictRow(item) {
+	const save = async (button, action, fact) => {
+		if (!busy(button, true)) return;
+		try {
+			await api("/stack/conflicts", { method: "POST", body: { id: item.id, action, fact } });
+			toast({ correct: "Memory corrected", historical: "Moved to Retired", dismiss: "Dismissed", reopen: "Reopened" }[action]);
+			show({ y: scrollY });
+		} catch (error) {
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		} finally { busy(button, false); }
+	};
+	const action = (name, label) => el("button", { type: "button", class: "button quiet", onclick: async (event) => {
+		const button = event.currentTarget;
+		if (name === "historical" && !await ask({ title: "Keep this memory as history?",
+			text: "It will leave active search. You can restore it from Retired.", yes: "Move to Retired" })) return;
+		await save(button, name);
+	} }, label);
+	const submit = el("button", { type: "submit", class: "button primary" }, "Save correction");
+	const edit = el("form", { class: "conflict-edit" },
+		el("textarea", { "aria-label": "Corrected memory", required: true, maxlength: "2000", rows: 4 }, item.text), submit);
+	edit.addEventListener("submit", (event) => {
+		event.preventDefault();
+		save(submit, "correct", edit.querySelector("textarea").value.trim());
+	});
+	return el("article", { class: "row conflict" },
+		el("p", { class: "small muted" }, item.change),
+		el("p", { class: "stack-value" }, item.text),
+		item.dismissed ? el("div", { class: "row-actions" }, action("reopen", "Reopen")) : [
+			el("div", { class: "row-actions" }, action("historical", "Keep as history"), action("dismiss", "Dismiss")),
+			el("details", { class: "stack-add" }, el("summary", {}, "Correct memory"), edit),
+		]);
+}
+
+async function stackConflicts({ params, paint }) {
+	document.title = "Memory conflicts · recall";
+	paint(page("memory conflicts", "gold", null, wait()));
+	const { items } = await api("/stack/conflicts");
+	const dismissed = params.get("show") === "dismissed";
+	const pending = items.filter((i) => !i.dismissed).length;
+	const visible = items.filter((i) => i.dismissed === dismissed);
+	paint(page("memory conflicts", "gold", plural(pending, "open conflict"),
+		el("a", { href: "/stack" }, "← Stack"),
+		el("p", { class: "small muted" }, "These memories mention a previous stack value. Dismiss keeps the memory searchable. History moves it to ",
+			el("a", { href: "/memories?show=retired" }, "Retired"), "."),
+		chips(dismissed ? "dismissed" : "open", [["open", "Open", pending], ["dismissed", "Dismissed", items.length - pending]],
+			(value) => `/stack/conflicts?show=${value}`),
+		visible.length ? visible.map(conflictRow) : empty(dismissed ? "No dismissed conflicts." : "No memory conflicts to review.")));
+}
+
+/** "Dec 14 – Dec 17", or what is known of it. */
+function span(from, to) {
+	if (!from && !to) return "before the stack";
+	if (!from) return `until ${day(to)}`;
+	return to ? `${day(from)} – ${day(to)}` : `since ${day(from)}`;
+}
+
+async function stackJob({ params, paint }) {
+	const id = params.get("id") ?? "";
+	document.title = "Stack · recall";
+	paint(page("stack", "blue", null, wait()));
+	const data = await api("/stack");
+	const job = (data.items ?? []).find((each) => each.id === id);
+	if (!job) {
+		return paint(page("stack", "blue", null, empty("This job is not on the stack."), el("a", { class: "button", href: "/stack" }, "Back to the stack")));
+	}
+	document.title = `${job.job} · stack · recall`;
+	const state = checkState(job);
+
+	const change = el("button", { class: "button primary", type: "submit" }, "Change");
+	const changeForm = el("form", { class: "stack-form" },
+		field("Uses now", { name: "value", value: job.value, maxlength: "120", required: true }), change);
+	changeForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const value = new FormData(changeForm).get("value").trim();
+		if (value === job.value) return;
+		if (await setStack({ revision: job.revision, job: job.job, value }, change)) {
+			toast(`${job.job} is now ${value}`);
+			show();
+		}
+	});
+
+	const save = el("button", { class: "button", type: "submit" }, "Save check");
+	const checkForm = el("form", { class: "stack-form stack-check" },
+		field("Command the machine runs", { name: "check", value: job.check, maxlength: "500", multiline: true, spellcheck: "false", placeholder: "e.g. grep -i terminal ~/.config/niri/dms/binds.kdl" }),
+		field("Its output contains", { name: "expect", value: job.expect, maxlength: "120", placeholder: "e.g. ghostty" }),
+		save);
+	checkForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const data = new FormData(checkForm);
+		if (await setStack({ revision: job.revision, job: job.job, value: job.value, check: data.get("check").trim(), expect: data.get("expect").trim() }, save)) {
+			toast(data.get("check").trim() ? "Check saved. New commands need approval on this machine." : "Check removed");
+			show();
+		}
+	});
+
+	const keep = el("button", { class: "button", type: "submit" }, "Save group");
+	const groups = [...new Set((data.items ?? []).map((each) => each.group).filter(Boolean))];
+	const groupForm = el("form", { class: "stack-form" },
+		field("Group", { name: "group", value: job.group, maxlength: "40", list: "stack-groups", placeholder: "e.g. desktop" }),
+		el("datalist", { id: "stack-groups" }, groups.map((name) => el("option", { value: name }))),
+		keep);
+	groupForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const group = new FormData(groupForm).get("group").trim();
+		if (group === job.group) return;
+		if (await setStack({ revision: job.revision, job: job.job, value: job.value, group }, keep)) {
+			toast(group ? `${job.job} is in ${group}` : `${job.job} has no group`);
+			show();
+		}
+	});
+
+	const remove = async (event) => {
+		const button = event.currentTarget;
+		if (!(await ask({ title: `Take ${job.job} off the stack?`, text: "Its values stay known as old names, so recall still finds notes that name them.", yes: "Remove" }))) return;
+		if (!busy(button, true)) return;
+		try {
+			await api(`/stack/${encodeURIComponent(job.id)}?revision=${encodeURIComponent(job.revision)}`, { method: "DELETE" });
+			toast(`Removed ${job.job}`);
+			navigate("/stack");
+		} catch (error) {
+			busy(button, false);
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		}
+	};
+
+	const timeline = [{ value: job.value, since: job.since, until: null, by: job.by, now: true }, ...(job.history ?? [])];
+	paint(page(job.job, "blue", null,
+		el("p", { class: "stack-now" }, job.value),
+		el("p", { class: "small muted" },
+			el("span", { class: `dot dot-${state.tone}`, "aria-hidden": "true" }), ` ${checkLabel(job, state)}`),
+		changeForm,
+		el("h2", { class: "stack-heading" }, "History"),
+		el("ol", { class: "stack-history", role: "list" }, timeline.map((entry) =>
+			el("li", { class: entry.now ? "now" : null },
+				el("span", { class: "stack-value" }, entry.value),
+				el("span", { class: "small muted" }, [entry.now ? "now" : null, span(entry.since, entry.until),
+					entry.by ? `set by ${SET_BY[entry.by] ?? entry.by}` : null].filter(Boolean).join(" · ")),
+				!entry.now && entry.value !== job.value ? el("button", {
+					type: "button", class: "button quiet", "aria-label": `Restore ${entry.value} in recall`,
+					onclick: async (event) => {
+						if (await setStack({ job: job.job, revision: job.revision, value: entry.value }, event.currentTarget)) {
+							toast(`Restored ${entry.value} in recall`);
+							show();
+						}
+					},
+				}, "Restore in recall") : null))),
+		job.was.length ? el("p", { class: "small muted" }, "recall looks for notes that still name an old value every hour. ",
+			el("a", { href: itemHref("stale:notes") }, "See what it found")) : null,
+		el("details", { class: "stack-add", open: ["attention", "bad"].includes(state.tone) },
+			el("summary", {}, job.check ? "the machine's check" : "Add a check"),
+			el("p", { class: "small muted" }, "Approve new or changed commands on this machine with ", el("code", {}, `recall stack approve ${job.id}`),
+				". Only successful commands with matching output pass."),
+			checkForm,
+			job.result?.output ? [el("p", { class: "label" }, "Last output"), el("pre", { class: "stack-output" }, job.result.output)] : null),
+		el("details", { class: "stack-add" },
+			el("summary", {}, job.group ? `Group: ${job.group}` : "Add to a group"),
+			el("p", { class: "small muted" }, "The stack's Cards view puts the jobs of one group together."),
+			groupForm),
+		el("div", { class: "row-actions" },
+			el("button", { class: "button quiet danger", type: "button", onclick: remove }, "Remove from the stack"))));
+}
+
 // ----- profile ---------------------------------------------------------------
 
 async function profile({ paint }) {
@@ -1047,8 +1327,12 @@ async function profile({ paint }) {
 const VIEWS = {
 	"/": home, "/search": search, "/memories": memories, "/timeline": timeline,
 	"/sources": sources, "/item": item, "/profile": profile, "/open": openItems,
+	"/stack": stackPage, "/stack/job": stackJob, "/stack/conflicts": stackConflicts,
 };
-const TABS = { "/": "home", "/search": "search", "/memories": "memories", "/timeline": "timeline", "/open": "open" };
+const TABS = {
+	"/": "home", "/search": "search", "/memories": "memories", "/timeline": "timeline", "/open": "open",
+	"/stack": "stack", "/stack/job": "stack", "/stack/conflicts": "stack",
+};
 let turn = 0; // which page load is current; an older one must not paint
 let depth = 0; // pages opened inside the app, so Back knows whether there is one to go back to
 

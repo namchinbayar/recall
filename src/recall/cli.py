@@ -480,6 +480,132 @@ def stale_cmd(
                f"{len(result.fixed)} file(s) {'to fix' if dry_run else 'fixed'}; {note}")
 
 
+stack_app = typer.Typer(help="What this machine uses now, one value per job (also in the recall app).", no_args_is_help=False)
+app.add_typer(stack_app, name="stack")
+
+
+def _stack_line(it) -> str:
+    mark = {"none": "  ", "ok": "ok", "bad": "!!", "waiting": "··", "approval": "??", "stale": "~~"}[it.status()]
+    was = f"  (was {', '.join(it.was)})" if it.was else ""
+    at = (it.result or {}).get("at")
+    stamp = f"  [{at:%Y-%m-%d %H:%M} UTC]" if at and it.status() != "approval" else ""
+    return f"  {mark}  {it.job}: {it.value}{was}{stamp}"
+
+
+@stack_app.callback(invoke_without_command=True)
+def stack_list(ctx: typer.Context) -> None:
+    """List the stack: ok = the machine agrees, !! = mismatch, ·· = waiting, ?? = needs local approval, ~~ = overdue."""
+    if ctx.invoked_subcommand:
+        return
+    from . import stack
+
+    found = stack.items(config.load())
+    for it in found:
+        typer.echo(_stack_line(it))
+    if not found:
+        typer.echo("the stack is empty: add a job with `recall stack set <job> <value>`")
+
+
+@stack_app.command(name="set")
+def stack_set(
+    job: Annotated[str, typer.Argument(help="What the value is for, e.g. terminal.")],
+    value: Annotated[str, typer.Argument(help="What is used now, e.g. Ghostty.")],
+    check: Annotated[str | None, typer.Option("--check", help="Shell command run by `recall doctor` on this machine (\"\" clears it).")] = None,
+    expect: Annotated[str | None, typer.Option("--expect", help="Text the check's output must contain.")] = None,
+    group: Annotated[str | None, typer.Option("--group", help="Group for the app's cards, e.g. desktop.")] = None,
+) -> None:
+    """Set what is used now for a job. The value it replaces is kept in its history."""
+    from . import stack
+
+    try:
+        it = stack.set_value(config.load(), job, value, "cli", check=check, expect=expect, group=group)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(_stack_line(it))
+    if check:
+        typer.echo("Review the command on this machine with recall stack approve <job>.")
+
+
+@stack_app.command(name="conflicts")
+def stack_conflicts(
+    review: Annotated[bool, typer.Option("--review", help="Choose what to do with each memory.")] = False,
+    dismissed: Annotated[bool, typer.Option("--dismissed", help="Show dismissed conflicts instead.")] = False,
+) -> None:
+    """List possible conflicts with the current stack. Read-only unless --review is given."""
+    from . import stale
+
+    settings = config.load()
+    rows = [c for c in stale.conflicts(settings) if c["dismissed"] == dismissed]
+    typer.echo(f"{len(rows)} {'dismissed' if dismissed else 'open'} conflict(s)")
+    handled = set()
+    for row in rows:
+        if row["source"] in handled:
+            continue
+        typer.echo(f"\n{row['source']}  {row['change']!r}\n  {row['text']!r}")
+        if not review:
+            continue
+        choices = ["reopen"] if dismissed else ["correct", "historical", "dismiss"]
+        action = typer.prompt(" / ".join([*choices, "skip"]), default="skip").strip().lower()
+        if action not in choices:
+            continue
+        if action == "historical" and not typer.confirm("Move this memory to Retired and out of active search?"):
+            continue
+        fact = typer.prompt("Corrected memory") if action == "correct" else None
+        try:
+            stale.resolve_conflict(settings, row["id"], action, fact)
+        except ValueError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from None
+        if action in ("correct", "historical"):
+            handled.add(row["source"])
+        typer.echo("Saved.")
+
+
+@stack_app.command(name="restore")
+def stack_restore(job: str) -> None:
+    """Restore the previous distinct value in recall, leaving machine settings alone."""
+    from . import stack
+
+    settings = config.load()
+    item = stack.get(settings, stack.slug(job))
+    if not item or not item.was:
+        typer.echo("This job has no previous value.", err=True)
+        raise typer.Exit(1)
+    try:
+        restored = stack.set_value(settings, item.job, item.was[0], "cli", revision=item.revision)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(_stack_line(restored))
+
+
+@stack_app.command(name="approve")
+def stack_approve(job: str) -> None:
+    """Review and allow this job's exact shell command on this machine."""
+    from . import current, stack
+
+    item = stack.get(config.load(), stack.slug(job))
+    if not item or not item.check:
+        typer.echo("No check for that job.", err=True)
+        raise typer.Exit(1)
+    # Escape control characters, including terminal escapes and bidi overrides.
+    typer.echo(f"Job: {ascii(item.job)}\nCommand: {ascii(item.check)}")
+    typer.confirm("Run this command periodically and share its output with recall?", abort=True)
+    current.approve(item.slot())
+    typer.echo("Approved locally. The next doctor pass will check it.")
+
+
+@stack_app.command(name="remove")
+def stack_remove(job: Annotated[str, typer.Argument(help="The job to take off the stack.")]) -> None:
+    """Take a job off the stack. Its values still count as old names for `recall stale`."""
+    from . import stack
+
+    ok = stack.remove(config.load(), stack.slug(job), "cli")
+    typer.echo(f"removed {job}" if ok else f"no job {job!r} on the stack")
+    raise typer.Exit(0 if ok else 1)
+
+
 @app.command(name="learned")
 def learned_cmd(
     retired: Annotated[bool, typer.Option("--retired", help="List memories that a newer fact replaced.")] = False,
