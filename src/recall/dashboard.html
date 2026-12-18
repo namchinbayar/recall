@@ -149,11 +149,9 @@ async function update(name,args,project=data.project) {
   try {
     if(name) {
       let removed=name!=="forget";
-      for(const one of [].concat(args)) {     // a card of matching records forgets each of them
-        const result=await tool(name,one);
-        changed=true;
-        if(!result.content?.[0]?.text?.startsWith("removed 0")) removed=true;
-      }
+      const result=await tool(name,args);
+      changed=true;
+      if(!result.content?.[0]?.text?.startsWith("removed 0")) removed=true;
       if(!removed) {
         changed=false;
         throw new Error("That memory has already changed. Refresh to check.");
@@ -200,9 +198,9 @@ function controls(card,row,kind) {
       buttons.prepend(input);
       input.focus();
     }),button("forget",()=>{
-      const ids=[row.id,...row.copies];
-      confirm("forget permanently",()=>update("forget",ids.map(source=>({source}))),"danger");
-      buttons.prepend(el("small",(ids.length>1?"Remove these "+ids.length+" matching records?":"Remove this record?")+" This cannot be undone."));
+      // the server removes every identical copy, including ones older than this page loaded
+      confirm("forget permanently",()=>update("forget",{source:row.id}),"danger");
+      buttons.prepend(el("small",(row.copies.length?"Remove this record and every matching copy?":"Remove this record?")+" This cannot be undone."));
     },"danger"));
   }
   card.append(buttons);

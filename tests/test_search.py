@@ -165,7 +165,7 @@ def test_writes_never_reach_a_read_only_database(monkeypatch):
     memory.forget(settings, "memory:abc")
     ingest.ingest_text(settings, "a private note", "note")
     ingest.remove(settings, "note:abc")
-    assert own.calls == ["find_one", "insert_one", "delete_many", "delete_many", "insert_many", "delete_many"]
+    assert own.calls == ["find_one", "insert_one", "find_one", "delete_many", "delete_many", "insert_many", "delete_many"]
     assert shared.calls == []
 
 

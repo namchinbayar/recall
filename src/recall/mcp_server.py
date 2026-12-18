@@ -217,7 +217,7 @@ def catch_up(
                           project=_project(project), limit=None if full else limit)
 
 
-DASHBOARD_URI = "ui://recall/dashboard-v3.html"
+DASHBOARD_URI = "ui://recall/dashboard-v4.html"
 WIDGET_CALL = {"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True}
 
 
@@ -331,7 +331,8 @@ def remember(
 
 @tool(FORGET_SCOPE, title="Forget a memory", meta=WIDGET_CALL, annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def forget(source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")]) -> str:
-    """Delete one memory by id, for something that should not be kept at all. Only memory:* ids.
+    """Delete one memory by id, with any identical copies of it, for something that should not be
+    kept at all. Only memory:* ids.
     To correct a fact, call remember with replaces instead: that keeps the old one restorable."""
     return _run("forget", {"source": source})
 
