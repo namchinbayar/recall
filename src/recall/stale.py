@@ -217,6 +217,16 @@ def name_pairs(old: str, new: str, ask: Callable[[str, str, dict | None], str]) 
     return out
 
 
+DATED = re.compile(r"\b\d{4}-\d\d-\d\d\b")
+STILL = re.compile(r"\b(since|now|currently|today|still)\b", re.I)
+
+
+def _dated_record(line: str) -> bool:
+    """A line that tells what happened on a day ("On 2026-10-17 Claude ran hyprctl") rightly names
+    what was used then. A date with "since" or "now" states the present, and is still read."""
+    return bool(DATED.search(line)) and not STILL.search(line)
+
+
 def _mentions(name: str) -> re.Pattern:
     return re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.I)
 
@@ -231,6 +241,8 @@ def name_flags(notes: list[Note], names: list[dict]) -> list[Flag]:
             if note.source == entry.get("by"):
                 continue
             for line in _current_lines(note):
+                if _dated_record(line):
+                    continue
                 if old.search(line) and not (new and new.lower() in line.lower()):
                     why = f"{entry['old']} -> {new}" if new else entry.get("because", "")[:160]
                     flags.setdefault((note.source, entry["old"].lower()),

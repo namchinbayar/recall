@@ -123,3 +123,9 @@ def test_read_notes_rejoins_and_skips_its_own_note():
     rows = [{"source": "file:/a", "title": "A", "text": "one", "chunk_index": 0, "tags": ["memory-note"]},
             {"source": stale.STALE_SOURCE, "title": "S", "text": "x", "chunk_index": 0, "tags": ["recall-check"]}]
     assert [n.source for n in stale.read_notes(rows)] == ["file:/a"]
+
+
+def test_a_dated_record_may_name_the_old_thing():
+    names = [{"old": "Hyprland", "new": "niri"}]
+    assert stale.name_flags([note("On 2026-10-17 Claude ran hyprctl in Hyprland.")], names) == []
+    assert len(stale.name_flags([note("Since 2026-10-17 the desktop is Hyprland.")], names)) == 1
