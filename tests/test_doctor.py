@@ -105,6 +105,8 @@ def test_push_rings_for_a_new_problem_and_encrypts_when_a_key_is_set(monkeypatch
             pass
 
     monkeypatch.setattr(doctor.httpx, "post", lambda url, **kw: posted.append((url, kw["json"])) or Ok())
+    monkeypatch.delenv("PUSHOVER_USER_KEY", raising=False)
+    monkeypatch.delenv("PUSHOVER_APP_TOKEN", raising=False)
     monkeypatch.setenv("BARK_KEY", "devicekey")
     monkeypatch.delenv("BARK_ENC_KEY", raising=False)
     monkeypatch.delenv("BARK_URL", raising=False)
@@ -139,3 +141,19 @@ def test_online_checks_the_hosted_health_route_and_is_skipped_without_a_url():
     assert doctor.check_online(url, answer(503, {"ok": False})).failed
     assert doctor.check_online(url, answer(200, {"ok": False})).failed
     assert doctor.check_online(url, down).failed
+
+
+def test_push_goes_through_pushover_first(monkeypatch):
+    posted = []
+
+    class Resp:
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(doctor.httpx, "post", lambda url, **kw: posted.append((url, kw.get("data"))) or Resp())
+    monkeypatch.setenv("PUSHOVER_USER_KEY", "u" * 30)
+    monkeypatch.setenv("PUSHOVER_APP_TOKEN", "t" * 30)
+    assert doctor.push("recall: 1 problem", "atlas: down") == "pushover"
+    assert doctor.push("recall: all fine again", "Fixed: atlas") == "pushover"
+    assert posted[0][0] == "https://api.pushover.net/1/messages.json"
+    assert posted[0][1]["priority"] == "1" and posted[1][1]["priority"] == "0"

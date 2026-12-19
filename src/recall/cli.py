@@ -664,7 +664,7 @@ def doctor_cmd(
     if test_alert:
         how = doctor_mod.push("recall: test alert", "This is what a recall problem will look like. Nothing is wrong.")
         typer.echo(f"test alert sent by: {how}")
-        raise typer.Exit(0 if how == "bark" else 1)
+        raise typer.Exit(0 if how in ("pushover", "bark") else 1)
     settings = config.load()
     if loop:
         doctor_mod.run_loop(settings, interval, alert, typer.echo)

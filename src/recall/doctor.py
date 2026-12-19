@@ -3,9 +3,10 @@
 Each check answers one question a person would ask ("is the sink running?",
 "can I still reach Atlas?") and returns a line. A check is `ok`, a `warn`
 (shown, never pushed) or a failure. With `--alert`, a failure seen on two
-checks in a row goes to the phone through Bark (BARK_KEY in the environment,
-encrypted when BARK_ENC_KEY is set too); without the key, or if the send fails,
-a desktop notification instead. One more message follows when everything is
+checks in a row goes to the phone through Pushover (PUSHOVER_USER_KEY and
+PUSHOVER_APP_TOKEN in the environment), or through Bark when Pushover is not set
+up or fails (BARK_KEY, encrypted when BARK_ENC_KEY is set too); without either,
+or if both sends fail, a desktop notification instead. One more message follows when everything is
 fine again, and a reminder once a day while something stays broken.
 
 What it cannot see: the machine being off, or Proton Pass being unreachable,
@@ -375,17 +376,29 @@ def _seal(payload: dict, key: str) -> dict:
 
 
 def push(title: str, body: str) -> str:
-    """Send to the phone through Bark. Returns how it went out: 'bark', 'desktop' or 'failed'.
+    """Send to the phone. Returns how it went out: 'pushover', 'bark', 'desktop' or 'failed'.
 
-    A new problem rings even when the phone is silenced (Bark's "critical" level, which
-    needs Critical Alerts allowed for Bark on the phone); reminders, recoveries and the
-    test message arrive as time-sensitive notifications.
+    Pushover first: a new problem is high priority (skips quiet hours), reminders,
+    recoveries and the test message are normal. Bark is the fallback: a new problem
+    rings even when the phone is silenced (Bark's "critical" level); the rest arrive as
+    time-sensitive notifications.
     """
+    calm = title.startswith(CALM_TITLES)
+    user, token = os.environ.get("PUSHOVER_USER_KEY"), os.environ.get("PUSHOVER_APP_TOKEN")
+    if user and token:
+        try:
+            httpx.post("https://api.pushover.net/1/messages.json", timeout=15, data={
+                "token": token, "user": user, "title": title[:250], "message": body[:1024] or "(no body)",
+                "priority": "0" if calm else "1", "url": "https://recall.example.com/", "url_title": "recall",
+            }).raise_for_status()
+            return "pushover"
+        except httpx.HTTPError:
+            pass
     bark_key = os.environ.get("BARK_KEY")
     if bark_key:
         payload = {
             "title": title[:250], "body": body[:1024], "group": "recall", "url": "https://recall.example.com/",
-            "level": "timeSensitive" if title.startswith(CALM_TITLES) else "critical",
+            "level": "timeSensitive" if calm else "critical",
         }
         try:
             enc_key = os.environ.get("BARK_ENC_KEY")
