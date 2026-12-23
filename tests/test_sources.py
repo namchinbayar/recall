@@ -142,6 +142,14 @@ def test_the_unlocker_comes_after_the_browser(monkeypatch):
     assert "twenty dollars" in sources.load("https://x.test/a")[2] and asked == ["https://x.test/a"]
 
 
+def test_a_page_read_in_the_browser_takes_its_title_from_there(monkeypatch):
+    notice = b"<html><head><title>Please update your browser</title></head><body>Old</body></html>"
+    monkeypatch.setattr(sources, "_fetch", lambda url: (notice, "text/html", "utf-8"))
+    monkeypatch.setattr(sources, "rendered", lambda url: '---\ntitle: "Plans: Free and Pro"\n---\n\n' + "Pro costs ten dollars. " * 30)
+    assert sources.load("https://x.test/p")[1] == "Plans: Free and Pro"
+    assert sources.load("https://x.test/p", "Mine")[1] == "Mine"
+
+
 def test_the_unlocker_is_asked_only_when_set_up_and_its_failures_are_quiet(monkeypatch):
     calls, headers = [], {"content-type": "text/html", "x-brd-status-code": "200"}
 

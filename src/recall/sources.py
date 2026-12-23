@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -143,6 +144,10 @@ def _load_url(url: str, title: str | None) -> tuple[str, str, str]:
         drawn = rendered(url)
         if len(drawn.strip()) > len(text.strip()):
             text = drawn
+            # The plain read's title can be that of a notice ("Please update your browser").
+            named = re.match(r'---\n(?:.*\n)*?title: *"?(.+?)"? *\n', drawn)
+            if named and not title:
+                found_title = named.group(1)
     if len(text.strip()) < RENDER_BELOW:
         reply = unlocked(url)
         if reply:
