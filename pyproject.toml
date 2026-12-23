@@ -23,6 +23,7 @@ dependencies = [
     "anyio>=4.16.0",
     "pydantic>=2.14.4",
     "sentry-sdk>=2",
+    "yt-dlp>=2026.12",
 ]
 
 [project.scripts]

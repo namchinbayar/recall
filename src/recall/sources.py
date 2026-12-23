@@ -8,7 +8,9 @@ the page's address is sent there. Unset, or when the browser fails, the plain re
 A page that still reads as almost nothing, or that refused the plain fetch as a bot, is asked for
 one last time through Bright Data's Web Unlocker when BRIGHTDATA_API_KEY is set (its zone is
 BRIGHTDATA_ZONE, "web_unlocker" unless set). Only the page's address is sent there too.
-BRIGHTDATA_API replaces the API's address, for a network whose DNS filter blocks the usual one."""
+BRIGHTDATA_API replaces the API's address, for a network whose DNS filter blocks the usual one.
+
+A post on X or a video on YouTube is read by sites.py instead."""
 
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ from urllib.parse import unquote, urlsplit
 import httpx
 import trafilatura
 from pypdf import PdfReader
+
+from . import sites
 
 
 MAX_FETCH_BYTES = 30_000_000   # of one page or PDF; more than that is not something to read whole
@@ -171,6 +175,8 @@ def load(target: str, title: str | None = None) -> tuple[str, str, str]:
         return f"stdin:{digest}", title or f"stdin {digest}", text
 
     if _is_url(target):
+        if found := sites.load(target):
+            return target, title or found[0], found[1]
         return _load_url(target, title)
 
     path = Path(target).expanduser()

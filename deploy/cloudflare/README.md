@@ -124,7 +124,7 @@ its MX and SPF records).
 "Browser Run - Edit" permission) are passed to the container when set, so a mailed
 link to a page that needs a browser is read in one. `BRIGHTDATA_API_KEY` (a secret) and,
 when the zone is not called `web_unlocker`, `BRIGHTDATA_ZONE` are passed the same way, for
-a page that refuses both.
+a page that refuses both, for long posts on X, and for videos YouTube refuses to show a server.
 
 `deploy.sh` uses podman, so no root daemon is needed. wrangler's own build works only
 with Docker: with podman the pushed image gets a different digest than the one wrangler
