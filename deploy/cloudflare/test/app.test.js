@@ -80,6 +80,7 @@ test("the app directory holds nothing unexpected, and the pages never build HTML
 	const headers = read("app/_headers");
 	assert.match(headers, /Content-Security-Policy: default-src 'none'; script-src 'self' 'report-sample';/);
 	assert.doesNotMatch(headers, /unsafe-inline|unsafe-eval/);
+	assert.match(headers, /^\/\*\n  Strict-Transport-Security: max-age=31536000$/m);
 	// Trusted Types are required, only the app's one policy may exist, and what is blocked is reported.
 	assert.match(headers, /require-trusted-types-for 'script'; trusted-types recall; report-uri \/reports; report-to default/);
 	assert.match(headers, /Reporting-Endpoints: default="\/reports"/);
