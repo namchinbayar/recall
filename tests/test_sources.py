@@ -102,6 +102,70 @@ def test_the_browser_is_asked_only_when_it_is_set_up_and_its_failures_are_quiet(
     assert sources.rendered("https://x.test/p") == ""
 
 
+ARTICLE = ("<html><head><title>Plans</title></head><body><article><h1>Plans</h1>"
+           + "".join(f"<p>Plan {n} costs twenty dollars for each seat every month, with {n * 10} projects.</p>" for n in range(1, 13)) + "</article></body></html>").encode()
+
+
+def refuse(status):
+    def fetch(url):
+        request = sources.httpx.Request("GET", url)
+        raise sources.httpx.HTTPStatusError("no", request=request, response=sources.httpx.Response(status, request=request))
+    return fetch
+
+
+def test_a_page_that_refuses_the_fetch_is_asked_for_through_the_unlocker(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, "rendered", lambda url: "")
+    monkeypatch.setattr(sources, "unlocked", lambda url: asked.append(url) or (ARTICLE, "text/html", "utf-8"))
+    monkeypatch.setattr(sources, "_fetch", refuse(403))
+    source, title, text = sources.load("https://x.test/plans")
+    assert (source, title) == ("https://x.test/plans", "Plans") and "twenty dollars" in text
+    monkeypatch.setattr(sources, "_fetch", refuse(404))                           # gone is gone: not worth a request
+    with pytest.raises(sources.httpx.HTTPStatusError):
+        sources.load("https://x.test/gone")
+    monkeypatch.setattr(sources, "_fetch", lambda url: (ARTICLE, "text/html", "utf-8"))
+    sources.load("https://x.test/fine")                                           # it read as a page already
+    assert asked == ["https://x.test/plans"]
+    monkeypatch.setattr(sources, "_fetch", refuse(403))
+    monkeypatch.setattr(sources, "unlocked", lambda url: None)                    # the first error is the one reported
+    with pytest.raises(sources.httpx.HTTPStatusError):
+        sources.load("https://x.test/plans")
+
+
+def test_the_unlocker_comes_after_the_browser(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, "_fetch", lambda url: (b"<html><body></body></html>", "text/html", "utf-8"))
+    monkeypatch.setattr(sources, "unlocked", lambda url: asked.append(url) or (ARTICLE, "text/html", "utf-8"))
+    monkeypatch.setattr(sources, "rendered", lambda url: "drawn words " * 50)
+    assert sources.load("https://x.test/a")[2].startswith("drawn words") and asked == []
+    monkeypatch.setattr(sources, "rendered", lambda url: "")
+    assert "twenty dollars" in sources.load("https://x.test/a")[2] and asked == ["https://x.test/a"]
+
+
+def test_the_unlocker_is_asked_only_when_set_up_and_its_failures_are_quiet(monkeypatch):
+    calls, headers = [], {"content-type": "text/html", "x-brd-status-code": "200"}
+
+    def answer(request):
+        calls.append((str(request.url), request.headers["authorization"], request.read()))
+        return sources.httpx.Response(200, headers=headers, content=b"page")
+
+    client = sources.httpx.Client(transport=sources.httpx.MockTransport(answer))
+    monkeypatch.setattr(sources.httpx, "stream", client.stream)
+    monkeypatch.delenv("BRIGHTDATA_API_KEY", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_ZONE", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_API", raising=False)
+    assert sources.unlocked("https://x.test/p") is None and calls == []
+    monkeypatch.setenv("BRIGHTDATA_API_KEY", "key")
+    assert sources.unlocked("https://x.test/p") == (b"page", "text/html", "utf-8")
+    assert calls[0][:2] == (sources.UNLOCK_API, "Bearer key") and b"web_unlocker" in calls[0][2]
+    monkeypatch.setenv("BRIGHTDATA_API", "https://other.test/request")
+    assert sources.unlocked("https://x.test/p") and calls[1][0] == "https://other.test/request"
+    headers["x-brd-status-code"] = "403"                                          # the API said 200, the page did not
+    assert sources.unlocked("https://x.test/p") is None
+    headers.update({"x-brd-status-code": "200", "x-brd-err-code": "ub_bad_endpoint_robots"})
+    assert sources.unlocked("https://x.test/p") is None
+
+
 @pytest.fixture
 def site():
     """A web server on this machine: /paper.pdf and /big."""

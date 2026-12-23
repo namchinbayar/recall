@@ -122,7 +122,9 @@ its MX and SPF records).
 
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_BROWSER_TOKEN` (a secret; a token with the
 "Browser Run - Edit" permission) are passed to the container when set, so a mailed
-link to a page that needs a browser is read in one.
+link to a page that needs a browser is read in one. `BRIGHTDATA_API_KEY` (a secret) and,
+when the zone is not called `web_unlocker`, `BRIGHTDATA_ZONE` are passed the same way, for
+a page that refuses both.
 
 `deploy.sh` uses podman, so no root daemon is needed. wrangler's own build works only
 with Docker: with podman the pushed image gets a different digest than the one wrangler
