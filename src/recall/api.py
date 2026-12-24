@@ -185,7 +185,9 @@ _SCRATCH = re.compile(r"^scratch-\d{4}-\d{2}-\d{2}")     # a session's throwaway
 
 def _project(folder: str | None) -> str | None:
     """The project a session's folder belongs to, a worktree counting as its checkout; None outside one."""
-    name = brief.folder_project(folder) if folder else ""
+    if not folder or _short(folder).rstrip("/") == "~":      # else the user's own name would read as a project
+        return None
+    name = brief.folder_project(folder)
     return None if not name or _SCRATCH.match(name) else name
 
 

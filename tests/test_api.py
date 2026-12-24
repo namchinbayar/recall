@@ -392,6 +392,7 @@ def test_many_open_items_close_and_reopen_in_one_request(http, calls):
 
 def test_a_sessions_project_is_its_checkout_and_never_the_home_or_a_scratch_folder():
     for folder, project in (("~/Projects/recall", "recall"), ("~/Projects/wisp/.claude/worktrees/epic-pike", "wisp"), ("~", None), (None, None),
+                            ("/home/ada", None), ("/home/ada/", None), ("/home/ada/Projects/recall", "recall"),
                             ("~/.config/x/scratch-workspaces/a/scratch-2026-12-10-4828b2", None)):
         assert api._project(folder) == project
 
