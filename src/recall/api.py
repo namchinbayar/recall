@@ -28,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import accounts, db, ingest, mcp_server, online, openitems, search, stack, stale
+from . import accounts, brief, db, ingest, mcp_server, online, openitems, search, stack, stale
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -180,6 +180,15 @@ def _short(folder: str | None) -> str | None:
     return _HOME.sub("~", folder) if folder else folder
 
 
+_SCRATCH = re.compile(r"^scratch-\d{4}-\d{2}-\d{2}")     # a session's throwaway folder is not a project
+
+
+def _project(folder: str | None) -> str | None:
+    """The project a session's folder belongs to, a worktree counting as its checkout; None outside one."""
+    name = brief.folder_project(folder) if folder else ""
+    return None if not name or _SCRATCH.match(name) else name
+
+
 # ----- the work, one function per route (blocking; run in a thread) ----------
 
 def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> dict:
@@ -293,7 +302,8 @@ def do_open(days: int, old: bool = False) -> dict:
 
     out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": old})
     notes = [{
-        "source": n["source"], "title": n["title"], "at": n["date"], "folder": _short(n["folder"]), "kind": n["kind"],
+        "source": n["source"], "title": n["title"], "at": n["date"], "folder": _short(n["folder"]),
+        "project": _project(n["folder"]), "kind": n["kind"],
         "items": [{"id": i, "text": t, "kind": k} for i, t, k in zip(n["ids"], n["items"], n["kinds"])],
     } for n in out["notes"]]
     kinds = Counter(item["kind"] for n in notes for item in n["items"])
@@ -307,6 +317,15 @@ def do_open_done(item: str, how: str, why: str) -> dict:
     except LookupError as exc:
         raise Refused(404, str(exc)) from None
     return {"closed": {"id": found.id, "text": found.text}}
+
+
+def do_open_close_many(ids: list[str], how: str, why: str) -> dict:
+    done = openitems.close_many(mcp_server._settings(), ids, how, why, by="app")
+    return {"closed": [i.id for i in done.closed], "already": done.already, "missing": done.missing}
+
+
+def do_open_reopen_many(ids: list[str]) -> dict:
+    return {"reopened": openitems.Store(mcp_server._settings()).reopen_many(ids)}
 
 
 def do_open_reopen(item: str) -> dict:
@@ -557,10 +576,16 @@ def register(server, verifier) -> None:
     @route("/open/{id}/done", "POST", WRITE)
     async def open_done(request: Request) -> dict:
         body = await _body(request) if await request.body() else {}
-        how = body.get("how", "done")
-        if how not in openitems.HAND_HOWS:
-            raise Refused(400, f"how is one of: {', '.join(openitems.HAND_HOWS)}")
-        return await run(do_open_done, _open_id(request), how, _text(body, "why", openitems.MAX_WHY, required=False))
+        return await run(do_open_done, _open_id(request), _how(body), _text(body, "why", openitems.MAX_WHY, required=False))
+
+    @route("/open/close", "POST", WRITE)
+    async def open_close_many(request: Request) -> dict:
+        body = await _body(request)
+        return await run(do_open_close_many, _open_ids(body), _how(body), _text(body, "why", openitems.MAX_WHY, required=False))
+
+    @route("/open/reopen", "POST", WRITE)
+    async def open_reopen_many(request: Request) -> dict:
+        return await run(do_open_reopen_many, _open_ids(await _body(request)))
 
     @route("/open/{id}/reopen", "POST", WRITE)
     async def open_reopen(request: Request) -> dict:
@@ -619,6 +644,23 @@ def _open_id(request: Request) -> str:
     if not openitems.ITEM_ID.match(ident):
         raise Refused(400, "an open item's id looks like open:0123456789ab")
     return ident
+
+
+def _open_ids(body: dict) -> list[str]:
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise Refused(400, "ids is a list of open items' ids")
+    if len(ids) > openitems.MAX_BULK:
+        raise Refused(413, f"at most {openitems.MAX_BULK:,} items at a time")
+    openitems.check_ids(ids)
+    return ids
+
+
+def _how(body: dict) -> str:
+    how = body.get("how", "done")
+    if how not in openitems.HAND_HOWS:
+        raise Refused(400, f"how is one of: {', '.join(openitems.HAND_HOWS)}")
+    return how
 
 
 def _memory_id(request: Request) -> str:

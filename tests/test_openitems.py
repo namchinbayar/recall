@@ -32,6 +32,10 @@ class FakeStore:
     def close(self, item, how, why, by, now, quote=""):
         self.closures[item.id] = {"_id": item.id, "text": item.text, "source": item.source, "how": how, "why": why, "by": by}
 
+    def close_many(self, items, how, why, by, now):
+        for item in items:
+            self.close(item, how, why, by, now)
+
     def orphans(self, sources):
         return [dict(c) for c in self.closures.values() if c.get("source") in sources and "carried_to" not in c]
 
@@ -310,6 +314,44 @@ def test_closing_by_hand_needs_a_real_item_and_records_where_it_was_said():
                 dict(item=push, why="the token is ghp_" + "a1B2" * 9)):
         with pytest.raises(ValueError):
             openitems.close_by_hand(None, **bad, **kw)
+
+
+def test_many_items_close_with_one_reading_and_an_unknown_id_does_not_stop_the_rest():
+    data = rows("session:a", 4, note(still=("Push it.", "Sign in on the phone.", "Check the link.")))
+    push, sign, link = (openitems.item_id("session:a", t) for t in ("Push it.", "Sign in on the phone.", "Check the link."))
+    unknown, store, reads = "open:ffffffffffff", FakeStore(), []
+    kw = dict(store=store, now=NOW, load=lambda s, d: reads.append(d) or data)
+    store.closures[link] = {"_id": link, "by": "session:b"}
+
+    done = openitems.close_many(None, [push, sign, push, link, unknown], "dropped", " Out of   date. ", "app", **kw)
+    assert [i.id for i in done.closed] == [push, sign] and done.already == [link] and done.missing == [unknown]
+    assert len(reads) == 1
+    assert store.closures[push]["how"] == "dropped" and store.closures[sign]["why"] == "Out of date."
+    assert store.closures[link] == {"_id": link, "by": "session:b"}      # what a session settled stays as it was
+
+    for bad in (dict(ids=[push, "memory:0123456789ab"]), dict(ids=[push, 3]), dict(ids=[push], how="carried"), dict(ids=[push], why="x" * 301)):
+        with pytest.raises(ValueError):
+            openitems.close_many(None, **bad, **kw)
+
+
+def test_the_store_writes_and_removes_many_closures_in_one_call():
+    class Coll:
+        def bulk_write(self, ops, ordered):
+            self.ops = ops
+
+        def delete_many(self, query):
+            self.query = query
+            return type("R", (), {"deleted_count": 2})()
+
+    store = object.__new__(openitems.Store)
+    store.coll = Coll()
+    item = Item("open:0123456789ab", "Push it.", "session:a", "A", NOW)
+    store.close_many([], "done", "", "app", NOW)
+    assert not hasattr(store.coll, "ops")                # an empty write is refused by the database
+    store.close_many([item], "done", "", "app", NOW)
+    assert len(store.coll.ops) == 1
+    assert store.reopen_many([]) == 0 and store.reopen_many([item.id]) == 2
+    assert store.coll.query == {"_id": {"$in": [item.id]}, "kind": "closed"}      # never the marks or the kinds
 
 
 def kinds_answer(**kinds):

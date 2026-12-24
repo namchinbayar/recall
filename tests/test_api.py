@@ -68,6 +68,8 @@ def calls(monkeypatch):
     fake("do_open_done", lambda item, how, why: {"closed": {"id": item, "text": "x"}})
     fake("do_open_reopen", {"reopened": True})
     fake("do_open_closed", {"closed": []})
+    fake("do_open_close_many", lambda ids, how, why: {"closed": ids, "already": [], "missing": []})
+    fake("do_open_reopen_many", lambda ids: {"reopened": len(ids)})
     return seen
 
 
@@ -80,7 +82,7 @@ EVERY_ROUTE = [
     ("GET", "/api/v1/sources"), ("GET", "/api/v1/source?id=note:abc"), ("GET", "/api/v1/events"),
     ("GET", "/api/v1/events/counts"), ("GET", "/api/v1/profile"),
     ("GET", "/api/v1/open"), ("GET", "/api/v1/open/closed"), ("POST", f"/api/v1/open/{OPEN}/done"),
-    ("POST", f"/api/v1/open/{OPEN}/reopen"), ("POST", "/api/v1/feedback"),
+    ("POST", f"/api/v1/open/{OPEN}/reopen"), ("POST", "/api/v1/open/close"), ("POST", "/api/v1/open/reopen"), ("POST", "/api/v1/feedback"),
 ]
 
 
@@ -131,6 +133,8 @@ def test_a_wrong_scheme_or_an_empty_token_is_refused(http, calls):
     ("GET", "/api/v1/open", "recall:write"),
     ("POST", f"/api/v1/open/{OPEN}/done", "recall:read"),                 # closing an item is a write
     ("POST", f"/api/v1/open/{OPEN}/reopen", "recall:read"),
+    ("POST", "/api/v1/open/close", "recall:read"),
+    ("POST", "/api/v1/open/reopen", "recall:read"),
 ])
 def test_each_route_needs_its_own_permission(http, calls, method, path, scope):
     resp = http.request(method, path, headers=bearer(scope=scope), json={"fact": "x", "text": "x"} if method == "POST" else None)
@@ -371,6 +375,27 @@ def test_closing_an_item_no_note_lists_is_a_404(http, monkeypatch):
     assert resp.status_code == 404 and OPEN in resp.json()["error"]
 
 
+def test_many_open_items_close_and_reopen_in_one_request(http, calls):
+    other = "open:ba9876543210"
+    body = {"ids": [OPEN, other], "how": "dropped", "why": "stale"}
+    assert http.post("/api/v1/open/close", headers=bearer(), json=body).json() == {"closed": [OPEN, other], "already": [], "missing": []}
+    assert http.post("/api/v1/open/reopen", headers=bearer(), json={"ids": [OPEN]}).json() == {"reopened": 1}
+    assert calls == [("do_open_close_many", [OPEN, other], "dropped", "stale"), ("do_open_reopen_many", [OPEN])]
+    calls.clear()
+    for path in ("/api/v1/open/close", "/api/v1/open/reopen"):
+        for bad in ({}, {"ids": []}, {"ids": OPEN}, {"ids": [OPEN, MEMORY]}, {"ids": [OPEN, 7]}):
+            assert http.post(path, headers=bearer(), json=bad).status_code == 400
+        assert http.post(path, headers=bearer(), json={"ids": [OPEN] * 2001}).status_code == 413
+    assert http.post("/api/v1/open/close", headers=bearer(), json={"ids": [OPEN], "how": "finished"}).status_code == 400
+    assert calls == []
+
+
+def test_a_sessions_project_is_its_checkout_and_never_the_home_or_a_scratch_folder():
+    for folder, project in (("~/Projects/recall", "recall"), ("~/Projects/wisp/.claude/worktrees/epic-pike", "wisp"), ("~", None), (None, None),
+                            ("~/.config/x/scratch-workspaces/a/scratch-2026-12-10-4828b2", None)):
+        assert api._project(folder) == project
+
+
 def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
     from recall import serve
 
@@ -386,7 +411,7 @@ def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
     assert api.do_open(30)["hidden"] == 3 and asked[1]["all"] is False   # by default they are left out and counted
     assert asked[0]["limit"] == serve.OPEN_LIMIT[1] >= 1000   # and every session of the window, not the first hundred
     assert out["notes"][0] == {"source": "session:a", "title": "Older work", "at": "2026-11-08T12:00:00+00:00", "folder": "~/x",
-                               "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},
+                               "project": "x", "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},
                                                            {"id": OPEN, "text": "Nothing is pushed.", "kind": "check"}]}
 
 

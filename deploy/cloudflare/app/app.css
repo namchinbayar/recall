@@ -380,6 +380,30 @@ a.meta { align-self: flex-start; display: inline-flex; align-items: center; min-
 .open-row p { font-size: 0.9375rem; color: var(--text); overflow-wrap: anywhere; }
 .open-row p.small { font-size: 0.8125rem; color: var(--muted); }
 .open-row.closed p:first-child { color: var(--muted); text-decoration: line-through; }
+/* Ninety days can be two thousand rows: those far below are laid out when they come near. */
+.open-notes > .open-note:nth-child(n + 6) { content-visibility: auto; contain-intrinsic-size: auto none auto 160px; }
+.open-find { display: flex; flex-wrap: wrap; gap: 8px; }
+.open-find :is(input, select) {
+	min-block-size: 44px; min-inline-size: 0; padding: 0 12px;
+	border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); font-size: 1rem;
+}
+.open-find input { flex: 1 1 14rem; }
+.open-find select { flex: 0 1 auto; max-inline-size: 100%; color-scheme: dark; }
+.open-find input::placeholder { color: var(--muted); }
+.open-find :is(input, select):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
+.open-pick { display: none; min-inline-size: 44px; }
+.selecting .open-pick { display: inline-flex; }
+.selecting .open-row { grid-template-columns: auto minmax(0, 1fr); gap: 0; }
+.selecting .open-row > .button { display: none; }
+.open-bar-slot { position: sticky; inset-block-end: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 8px); z-index: 2; }
+.open-bar-slot:empty { display: none; }
+@media (min-width: 760px) { .open-bar-slot { inset-block-end: 12px; } }
+.open-bar {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 12px;
+	border: 1px solid var(--text); background: var(--bg); font-size: 0.875rem; font-variant-numeric: tabular-nums;
+}
+.open-bar-end { display: flex; gap: 8px; margin-inline-start: auto; }
+.open-bar .button:disabled { opacity: 0.45; cursor: not-allowed; }
 .open-foot + .open-foot { margin-block-start: -6px; }
 .open-foot a { color: var(--blue); }
 
@@ -497,6 +521,9 @@ dialog[open]::backdrop { background: rgb(4 6 10 / 0.7); }
 @media (hover: hover) { .toast-close:hover { color: var(--text); background: var(--surface); } }
 :root { --toast-foot: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 16px); }
 @media (min-width: 760px) { :root { --toast-foot: 28px; } }
+/* Above the bar of the Open page, so a message never covers its buttons. */
+:root:has(.open-bar) { --toast-foot: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 132px); }
+@media (min-width: 760px) { :root:has(.open-bar) { --toast-foot: 84px; } }
 /* A message fades in when it is put on the page, and out when app.js marks it as closing. */
 .toast { transition: opacity 0.2s; }
 .toast[data-closing] { opacity: 0; }

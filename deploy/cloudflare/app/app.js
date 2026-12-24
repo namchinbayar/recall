@@ -886,6 +886,11 @@ const CLOSED_BY = { hand: "by hand", app: "in the app", assistant: "through an a
 const OPEN_KINDS = [
 	["step", "Yours"], ["todo", "Unfinished"], ["waiting", "Waiting"], ["check", "Unverified"], ["idea", "Ideas"], ["other", "Not sorted"],
 ];
+// What the list is narrowed to. Kept while the app is open, so picking another kind or going back
+// keeps it; never put in the address, so what is searched for stays out of the request logs.
+const openFind = { q: "", project: "", age: "" };
+const NO_PROJECT = "-"; // no project is ever called this
+const OPEN_AGES = [["", "any age"], ["7", "older than a week"], ["30", "older than a month"]];
 const openKindName = (kind) => OPEN_KINDS.find(([value]) => value === kind)?.[1] ?? "Not sorted";
 
 async function openItems({ params, paint }) {
@@ -953,39 +958,168 @@ async function openItems({ params, paint }) {
 				`${count(hidden)} unverified ${hidden === 1 ? "note or idea" : "notes and ideas"} older than a week ${hidden === 1 ? "is" : "are"} hidden. `,
 				el("a", { href: link(kind, days, true) }, hidden === 1 ? "Show it" : "Show them"))
 			: null;
+	const entries = []; // every row on the page: its item, its note, and how to mark it closed
+	const list = notes.length
+		? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all", entries)))
+		: null;
+	const tools = list ? openTools(list, entries, days) : null;
 	paint(frame(total,
 		total ? kinds() : null,
-		notes.length
-			? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all")))
+		tools?.find,
+		list
+			? [list, tools.none, tools.bar]
 			: empty(total ? "Nothing of this kind is open." : `Nothing is open from the last ${data.days ?? days} days.`),
 		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other),
 		older));
 }
 
-function openNote(note, changed, labelled) {
+/** Narrowing the list by words, project and age, and closing many items at once. Selecting is a
+ *  mode of its own, so the list stays plain until it is asked for. Only rows that are on screen
+ *  can be selected: whatever a filter hides is let go, and is never closed unseen. */
+function openTools(list, entries, days) {
+	const projects = [...new Set(entries.map(({ note }) => note.project ?? NO_PROJECT))].sort();
+	const ages = OPEN_AGES.filter(([value]) => Number(value) < days);
+	if (openFind.project && !projects.includes(openFind.project)) openFind.project = "";
+	if (!ages.some(([value]) => value === openFind.age)) openFind.age = "";
+
+	const words = el("input", { type: "search", placeholder: "Find in this list", "aria-label": "Find in this list", autocomplete: "off", spellcheck: "false" });
+	words.value = openFind.q;
+	const choice = (key, label, options) => {
+		const box = el("select", { "aria-label": label }, options.map(([value, name]) => el("option", { value }, name)));
+		box.value = openFind[key];
+		box.addEventListener("change", () => { openFind[key] = box.value; narrow(); });
+		return box;
+	};
+	const start = el("button", { class: "button", type: "button", onclick: () => selecting(true) }, "Select");
+	const find = el("div", { class: "open-find", role: "search" }, words,
+		projects.length > 1 ? choice("project", "Project", [["", "any project"], ...projects.map((name) => [name, name === NO_PROJECT ? "no project" : name])]) : null,
+		ages.length > 1 ? choice("age", "Age", ages) : null,
+		start);
+	const none = el("p", { class: "small muted", hidden: true }, "Nothing here matches.");
+
+	const all = el("input", { type: "checkbox" });
+	const tally = el("span", { role: "status" });
+	const done = el("button", { class: "button primary", type: "button", onclick: () => close("done") }, "Done");
+	const drop = el("button", { class: "button", type: "button", onclick: () => close("dropped") }, "Drop");
+	const picking = el("div", { class: "open-bar" },
+		el("label", { class: "check" }, all, "All shown"), tally,
+		el("span", { class: "open-bar-end" }, done, drop, el("button", { class: "button quiet", type: "button", onclick: () => selecting(false) }, "Cancel")));
+	const bar = el("div", { class: "open-bar-slot" });
+
+	const shown = () => entries.filter(({ row }) => !row.hidden && !row.classList.contains("closed"));
+	const picked = () => shown().filter(({ box }) => box.checked);
+	const recount = () => {
+		const [some, of] = [picked().length, shown().length];
+		all.checked = of > 0 && some === of;
+		all.indeterminate = some > 0 && some < of;
+		tally.textContent = `${count(some)} of ${count(of)}`;
+		for (const button of [done, drop]) button.disabled = some === 0;
+	};
+	const narrow = () => {
+		const wanted = openFind.q.toLowerCase().split(/\s+/).filter(Boolean);
+		const before = openFind.age ? Date.now() - Number(openFind.age) * 86_400_000 : Infinity;
+		for (const { item, note, row, box } of entries) {
+			const text = `${item.text} ${note.title}`.toLowerCase();
+			row.hidden = !(wanted.every((word) => text.includes(word))
+				&& (!openFind.project || (note.project ?? NO_PROJECT) === openFind.project)
+				&& (before === Infinity || (dateOf(note.at)?.getTime() ?? Infinity) < before));
+			if (row.hidden) box.checked = false;
+		}
+		for (const group of list.children) group.hidden = !group.querySelector(".open-row:not([hidden])");
+		none.hidden = entries.some(({ row }) => !row.hidden);
+		recount();
+	};
+	const selecting = (on) => {
+		list.classList.toggle("selecting", on);
+		start.hidden = on;
+		for (const { box } of entries) box.checked = false;
+		bar.replaceChildren(...(on ? [picking] : []));
+		recount();
+		(on ? all : start).focus({ preventScroll: true });
+	};
+	const mark = (ids, closed) => {
+		const those = new Set(ids);
+		for (const entry of entries) if (those.has(entry.item.id)) entry.mark(closed);
+	};
+	const close = async (how) => {
+		const button = how === "done" ? done : drop;
+		const ids = picked().map(({ item }) => item.id);
+		if (!ids.length || !busy(button, true)) return;
+		try {
+			const answer = await api("/open/close", { method: "POST", body: { ids, how } });
+			mark([...answer.closed, ...answer.already], true);
+			selecting(false);
+			if (answer.missing.length) toast(`${plural(answer.missing.length, "item")} could not be closed: no session lists ${answer.missing.length === 1 ? "it" : "them"} any more. Reload the page.`, { error: true });
+			if (answer.closed.length) offerUndo(answer.closed, how);
+		} catch (error) {
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		} finally {
+			busy(button, false);
+		}
+	};
+	// Stays until it is used, dismissed or another selection begins: a wrong batch is easy to miss.
+	const offerUndo = (ids, how) => {
+		const undo = el("button", { class: "button", type: "button", onclick: async () => {
+			if (!busy(undo, true)) return;
+			try {
+				await api("/open/reopen", { method: "POST", body: { ids } });
+				mark(ids, false);
+				bar.replaceChildren();
+				recount();
+				start.focus({ preventScroll: true });
+				toast("Back on the list");
+			} catch (error) {
+				busy(undo, false);
+				if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+			}
+		} }, "Undo all");
+		const said = `${plural(ids.length, "item")} ${how === "done" ? "marked done" : "dropped"}`;
+		bar.replaceChildren(el("div", { class: "open-bar" }, el("span", {}, said),
+			el("span", { class: "open-bar-end" }, undo,
+				el("button", { class: "button quiet", type: "button", onclick: () => { bar.replaceChildren(); start.focus({ preventScroll: true }); } }, "Dismiss"))));
+		announce(said, false);
+		undo.focus({ preventScroll: true });
+	};
+
+	words.addEventListener("input", () => { openFind.q = words.value; narrow(); });
+	all.addEventListener("change", () => { for (const { box } of shown()) box.checked = all.checked; recount(); });
+	list.addEventListener("change", recount);
+	narrow();
+	return { find, none, bar };
+}
+
+function openNote(note, changed, labelled, entries) {
 	const where = note.folder ?? (note.kind === "hermes" ? "Hermes" : null);
 	return el("div", { class: "open-note" },
 		el("p", { class: "label kind-session" }, [day(note.at), where].filter(Boolean).join(" · ")),
 		el("h2", {}, el("a", { href: itemHref(note.source) }, note.title)),
-		el("ul", { class: "open-list", role: "list" }, note.items.map((item) => openRow(item, changed, labelled))));
+		el("ul", { class: "open-list", role: "list" }, note.items.map((item) => openRow(item, changed, labelled, entries && { note, entries }))));
 }
 
-function openRow(item, changed, labelled) {
+function openRow(item, changed, labelled, select) {
 	const textId = `open-${item.id.replace(/[^0-9a-z]/g, "-")}`;
 	const button = el("button", { class: "button quiet", type: "button", "aria-describedby": textId }, "Done");
+	const box = select ? el("input", { type: "checkbox", "aria-labelledby": textId }) : null;
 	const row = el("li", { class: "open-row" },
+		box ? el("label", { class: "check open-pick" }, box) : null,
 		el("div", {},
 			el("p", { id: textId }, inline(item.text)),
 			labelled ? el("p", { class: "small muted" }, openKindName(item.kind)) : null),
 		button);
+	const mark = (closing) => {
+		if (row.classList.contains("closed") === closing) return;
+		row.classList.toggle("closed", closing);
+		button.textContent = closing ? "Undo" : "Done";
+		if (box) box.disabled = closing;
+		changed(closing ? -1 : 1, item.kind ?? "other");
+	};
+	select?.entries.push({ item, note: select.note, row, box, mark });
 	button.addEventListener("click", async () => {
 		if (!busy(button, true)) return;
 		const closing = !row.classList.contains("closed");
 		try {
 			await api(`/open/${encodeURIComponent(item.id)}/${closing ? "done" : "reopen"}`, { method: "POST" });
-			row.classList.toggle("closed", closing);
-			button.textContent = closing ? "Undo" : "Done";
-			changed(closing ? -1 : 1, item.kind ?? "other");
+			mark(closing);
 			toast(closing ? "Marked done" : "Back on the list");
 		} catch (error) {
 			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
