@@ -150,6 +150,20 @@ def test_a_page_read_in_the_browser_takes_its_title_from_there(monkeypatch):
     assert sources.load("https://x.test/p", "Mine")[1] == "Mine"
 
 
+@pytest.mark.parametrize("front, title", [
+    ('---\ndescription: Prices\n---\n\ntitle: Not this line\n', "Plain title"),           # no title in the front matter
+    ('---\ntitle: "Say \\"hi\\" to C:\\\\"\n---\n\n', 'Say "hi" to C:\\'),                  # escapes of a quoted value
+    ("---\ndescription: Prices\ntitle: Plans and prices\n---\n\n", "Plans and prices"),
+    ("---\ntitle: \"Plans\" explained\n---\n\n", '"Plans" explained'),                       # quotes inside a bare value
+    ("---\ntitle: \"\"\n---\n\n", "Plain title"),
+])
+def test_a_browser_title_comes_only_from_the_front_matter(monkeypatch, front, title):
+    plain = b"<html><head><title>Plain title</title></head><body>Old</body></html>"
+    monkeypatch.setattr(sources, "_fetch", lambda url: (plain, "text/html", "utf-8"))
+    monkeypatch.setattr(sources, "rendered", lambda url: front + "Pro costs ten dollars. " * 30)
+    assert sources.load("https://x.test/p")[1] == title
+
+
 def test_the_unlocker_is_asked_only_when_set_up_and_its_failures_are_quiet(monkeypatch):
     calls, headers = [], {"content-type": "text/html", "x-brd-status-code": "200"}
 

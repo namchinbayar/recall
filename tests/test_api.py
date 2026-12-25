@@ -430,6 +430,22 @@ def test_feedback_needs_a_source_and_a_yes_or_no(http, calls, body):
     assert calls == []
 
 
+def test_removing_a_job_that_is_gone_says_so_and_a_changed_one_conflicts(http, monkeypatch):
+    from recall import db, stack
+    from test_stack import Fake
+
+    col = Fake()
+    monkeypatch.setattr(db, "stack", lambda _: col)
+    monkeypatch.setattr(api.mcp_server, "_settings", lambda: None)
+    item, path = stack.set_value(None, "terminal", "Ghostty", "app"), "/api/v1/stack/terminal"
+    remove = lambda where, revision: http.delete(f"{where}?revision={revision}", headers=bearer(scope="recall:read recall:write"))
+    assert remove(path, "old").status_code == 409
+    assert remove(path, item.revision).status_code == 200
+    again = remove(path, item.revision)
+    assert again.status_code == 404 and "no such job" in again.json()["error"]
+    assert remove("/api/v1/stack/never-there", "x").status_code == 404
+
+
 def test_stack_rejects_unversioned_edits_and_old_deletes(http, monkeypatch):
     from recall import db, stack
     from test_stack import Fake

@@ -143,6 +143,20 @@ def test_online_checks_the_hosted_health_route_and_is_skipped_without_a_url():
     assert doctor.check_online(url, down).failed
 
 
+def test_push_says_why_a_phone_service_failed_without_showing_its_keys(monkeypatch, capsys):
+    def refuse(url, **kw):
+        return doctor.httpx.Response(400, request=doctor.httpx.Request("POST", url))
+
+    monkeypatch.setattr(doctor.httpx, "post", refuse)
+    monkeypatch.setattr(doctor.subprocess, "run", lambda cmd, **kw: None)
+    for name in ("PUSHOVER_USER_KEY", "PUSHOVER_APP_TOKEN", "BARK_KEY"):
+        monkeypatch.setenv(name, f"secret-{name}")
+    monkeypatch.delenv("BARK_ENC_KEY", raising=False)
+    assert doctor.push("recall: 1 problem", "atlas: down") == "desktop"
+    err = capsys.readouterr().err
+    assert "Pushover" in err and "Bark" in err and err.count("HTTP 400") == 2 and "secret-" not in err
+
+
 def test_push_goes_through_pushover_first(monkeypatch):
     posted = []
 

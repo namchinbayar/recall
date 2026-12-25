@@ -23,6 +23,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from . import current, db
@@ -221,12 +222,10 @@ def set_value(settings: Settings, job: str, value: str, by: str, *, check: str |
     if (new_check, new_expect, value.lower()) != (old.check, old.expect, old.value.lower()):
         update["$unset"] = {"result": ""}   # the last result was for something else
     update["$set"] = changes
-    if not col.update_one(_version(doc), update).modified_count:
+    saved = col.find_one_and_update(_version(doc), update, return_document=ReturnDocument.AFTER)
+    if saved is None:
         raise Conflict()
-    saved = get(settings, ident)
-    if not saved or saved.revision != next_version:
-        raise Conflict()
-    return saved
+    return _item(saved)
 
 
 def remove(settings: Settings, ident: str, by: str, now: datetime | None = None, *, revision: str | None = None) -> bool:

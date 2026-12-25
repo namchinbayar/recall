@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from pymongo import ReplaceOne
+from pymongo import UpdateOne
 
 from . import db, sync
 from .config import Settings, personal
@@ -300,10 +300,14 @@ class Store:
     def close(self, item: Item, how: str, why: str, by: str, now: datetime, quote: str = "") -> None:
         self.coll.replace_one({"_id": item.id}, self._closure(item, how, why, by, now, quote), upsert=True)
 
-    def close_many(self, items: list[Item], how: str, why: str, by: str, now: datetime) -> None:
-        if items:
-            self.coll.bulk_write([ReplaceOne({"_id": i.id}, self._closure(i, how, why, by, now), upsert=True) for i in items],
-                                 ordered=False)
+    def close_many(self, items: list[Item], how: str, why: str, by: str, now: datetime) -> set[str]:
+        """Close the items that are still open and return their ids. $setOnInsert leaves an item
+        that something else closed in the meantime exactly as it is."""
+        if not items:
+            return set()
+        done = self.coll.bulk_write([UpdateOne({"_id": i.id}, {"$setOnInsert": {k: v for k, v in self._closure(i, how, why, by, now).items() if k != "_id"}},
+                                               upsert=True) for i in items], ordered=False)
+        return set((done.upserted_ids or {}).values())
 
     def orphans(self, sources: list[str]) -> list[dict]:
         """Closures of items of these notes that were not carried to a reworded item yet."""
@@ -494,10 +498,11 @@ def close_many(settings: Settings, ids: list[str], how: str = "done", why: str =
     store = store or Store(settings)
     listed = {i.id: i for s in read_notes((load or serve._note_chunks)(settings, now - timedelta(days=HAND_DAYS))) for i in s.items}
     gone = store.closed(ids)
-    out = Bulk([listed[i] for i in ids if i in listed and i not in gone], [i for i in ids if i in gone],
-               [i for i in ids if i not in listed and i not in gone])
-    store.close_many(out.closed, how, why, by, now)
-    return out
+    todo = [listed[i] for i in ids if i in listed and i not in gone]
+    closed = store.close_many(todo, how, why, by, now)
+    gone |= {i.id for i in todo} - closed       # closed by something else since the read above
+    return Bulk([i for i in todo if i.id in closed], [i for i in ids if i in gone],
+                [i for i in ids if i not in listed and i not in gone])
 
 
 # ----- settling ------------------------------------------------------------------

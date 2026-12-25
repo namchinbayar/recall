@@ -357,7 +357,10 @@ def do_stack_set(job: str, value: str, check: str | None, expect: str | None,
 
 
 def do_stack_remove(ident: str, revision: str) -> dict:
-    if not stack.remove(mcp_server._settings(), ident, "app", revision=revision):
+    settings = mcp_server._settings()
+    if stack.get(settings, ident) is None:
+        raise Refused(404, "no such job on the stack")
+    if not stack.remove(settings, ident, "app", revision=revision):
         raise stack.Conflict()
     return {"removed": ident}
 

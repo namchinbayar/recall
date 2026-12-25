@@ -22,6 +22,7 @@ import secrets
 import socket
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -375,6 +376,12 @@ def _seal(payload: dict, key: str) -> dict:
     return {"ciphertext": base64.b64encode(enc.update(data) + enc.finalize()).decode(), "iv": iv}
 
 
+def _not_sent(service: str, exc: Exception) -> None:
+    """Say in the log why a push failed: the next service hides it otherwise. Never the request, which holds the keys."""
+    why = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+    print(f"{service} did not take the push ({why})", file=sys.stderr)
+
+
 def push(title: str, body: str) -> str:
     """Send to the phone. Returns how it went out: 'pushover', 'bark', 'desktop' or 'failed'.
 
@@ -392,8 +399,8 @@ def push(title: str, body: str) -> str:
                 "priority": "0" if calm else "1", "url": "https://recall.example.com/", "url_title": "recall",
             }).raise_for_status()
             return "pushover"
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as exc:
+            _not_sent("Pushover", exc)
     bark_key = os.environ.get("BARK_KEY")
     if bark_key:
         payload = {
@@ -407,8 +414,8 @@ def push(title: str, body: str) -> str:
             httpx.post(os.environ.get("BARK_URL", "https://api.day.app").rstrip("/") + "/push", timeout=15,
                        json={**payload, "device_key": bark_key}).raise_for_status()
             return "bark"
-        except (httpx.HTTPError, ValueError):  # ValueError: a key that is not 32 characters
-            pass
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: a key that is not 32 characters
+            _not_sent("Bark", exc)
     try:
         subprocess.run(["notify-send", "--app-name=recall", "--urgency=critical", title, body], timeout=10, check=True)
         return "desktop"

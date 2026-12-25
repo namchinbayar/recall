@@ -63,6 +63,10 @@ class Fake:
             doc[key] = copy.deepcopy(value["$each"]) + doc.get(key, [])
         return type("R", (), {"modified_count": 1})()
 
+    def find_one_and_update(self, query, update, return_document):
+        assert return_document is True      # pymongo's ReturnDocument.AFTER
+        return copy.deepcopy(self.docs[query["_id"]]) if self.update_one(query, update).modified_count else None
+
 
 @pytest.fixture
 def col(monkeypatch, tmp_path):
@@ -231,6 +235,24 @@ def test_version_guard_catches_write_between_read_and_update(col, monkeypatch):
     with pytest.raises(stack.Conflict):
         stack.set_value(S, "terminal", "Other", "app")
     assert stack.get(S, "terminal").value == "Ghostty"
+
+
+def test_an_edit_that_was_saved_is_not_reported_as_a_conflict(col, monkeypatch):
+    stack.set_value(S, "terminal", "Rio", "app")
+    update, read, saved = col.update_one, col.find_one, []
+
+    def write(query, changes):
+        saved.append(True)
+        return update(query, changes)
+
+    def read_later(*args, **kwargs):
+        if saved:       # someone else's edit lands right after ours
+            col.docs["terminal"].update(value="Kitty", revision="concurrent")
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(col, "update_one", write)
+    monkeypatch.setattr(col, "find_one", read_later)
+    assert stack.set_value(S, "terminal", "Ghostty", "app").value == "Ghostty"
 
 
 def test_old_record_without_revision_upgrades_once(col):

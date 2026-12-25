@@ -33,8 +33,10 @@ class FakeStore:
         self.closures[item.id] = {"_id": item.id, "text": item.text, "source": item.source, "how": how, "why": why, "by": by}
 
     def close_many(self, items, how, why, by, now):
-        for item in items:
+        new = [i for i in items if i.id not in self.closures]
+        for item in new:
             self.close(item, how, why, by, now)
+        return {i.id for i in new}
 
     def orphans(self, sources):
         return [dict(c) for c in self.closures.values() if c.get("source") in sources and "carried_to" not in c]
@@ -334,10 +336,54 @@ def test_many_items_close_with_one_reading_and_an_unknown_id_does_not_stop_the_r
             openitems.close_many(None, **bad, **kw)
 
 
+def test_an_item_a_session_closes_during_a_bulk_close_keeps_that_closure():
+    data = rows("session:a", 4, note(still=("Push it.", "Sign in on the phone.")))
+    push, sign = (openitems.item_id("session:a", t) for t in ("Push it.", "Sign in on the phone."))
+    settled = {"_id": sign, "by": "session:b"}
+
+    class Racing(FakeStore):
+        def closed(self, ids):
+            before = super().closed(ids)
+            self.closures[sign] = settled       # a session settles it right after this read
+            return before
+
+    store = Racing()
+    done = openitems.close_many(None, [push, sign], "dropped", "", "app", store=store, now=NOW, load=lambda s, d: data)
+    assert store.closures[sign] == settled
+    assert [i.id for i in done.closed] == [push] and done.already == [sign]     # Undo reopens only `closed`
+
+
+def test_the_store_never_replaces_a_closure_when_closing_many():
+    kept = {"_id": "open:0123456789ab", "kind": "closed", "how": "done", "closed_by": "session:b"}
+
+    class Coll:
+        """Applies each operation the way MongoDB does, for an upsert found by _id."""
+        docs = {kept["_id"]: dict(kept)}
+
+        def bulk_write(self, ops, ordered):
+            added = {}
+            for n, op in enumerate(ops):
+                ident, change = op._filter["_id"], op._doc
+                if ident not in self.docs:
+                    self.docs[ident] = {"_id": ident, **change.get("$setOnInsert", change)}
+                    added[n] = ident
+                elif "$setOnInsert" not in change:
+                    self.docs[ident] = change
+            return type("R", (), {"upserted_ids": added})()
+
+    store = object.__new__(openitems.Store)
+    store.coll = Coll()
+    old, new = (Item(i, "Push it.", "session:a", "A", NOW) for i in (kept["_id"], "open:ba9876543210"))
+    assert store.close_many([old, new], "dropped", "", "app", NOW) == {new.id}
+    assert store.coll.docs[old.id] == kept
+    assert store.coll.docs[new.id] == openitems.Store._closure(new, "dropped", "", "app", NOW)
+
+
 def test_the_store_writes_and_removes_many_closures_in_one_call():
     class Coll:
         def bulk_write(self, ops, ordered):
             self.ops = ops
+            return type("R", (), {"upserted_ids": {}})()
 
         def delete_many(self, query):
             self.query = query

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import sys
@@ -130,6 +131,19 @@ def from_response(url: str, data: bytes, content_type: str, encoding: str, title
     return url, title or page_title, extracted or ""
 
 
+def _front_title(drawn: str) -> str:
+    """The title in the front matter that starts a rendered page; "" when it has none."""
+    front = re.match(r"---\n(.*?)^---[ \t]*$", drawn, re.S | re.M)
+    line = re.search(r"^title:[ \t]*(.*?)[ \t]*$", front.group(1), re.M) if front else None
+    named = line.group(1) if line else ""
+    if len(named) > 1 and named[0] == named[-1] == '"':
+        try:
+            return json.loads(named).strip()        # a quoted value escapes as JSON does
+        except ValueError:
+            return named[1:-1].strip()
+    return named
+
+
 def _load_url(url: str, title: str | None) -> tuple[str, str, str]:
     """A plain fetch, then a browser, then Web Unlocker, stopping at the first that reads as a page."""
     refused = None
@@ -149,9 +163,9 @@ def _load_url(url: str, title: str | None) -> tuple[str, str, str]:
         if len(drawn.strip()) > len(text.strip()):
             text = drawn
             # The plain read's title can be that of a notice ("Please update your browser").
-            named = re.match(r'---\n(?:.*\n)*?title: *"?(.+?)"? *\n', drawn)
+            named = _front_title(drawn)
             if named and not title:
-                found_title = named.group(1)
+                found_title = named
     if len(text.strip()) < RENDER_BELOW:
         reply = unlocked(url)
         if reply:
