@@ -28,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import accounts, db, ingest, mcp_server, online, openitems, search
+from . import accounts, categories, db, freshness, ingest, mcp_server, online, openitems, search
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -54,7 +54,7 @@ HIDDEN = "vault"         # never returned by any route
 # What a member's sign-in (accounts.py) may call, each on the member's own database: memories,
 # notes and search. Events, the profile and open items describe the owner's machine and life.
 MEMBER_ROUTES = frozenset({
-    "/me", "/status", "/search", "/memories", "/memories/{id}", "/feedback", "/retired",
+    "/me", "/status", "/search", "/memories", "/memories/{id}", "/memories/{id}/category", "/memories/{id}/confirm", "/categories", "/feedback", "/retired",
     "/retired/{id}/restore", "/notes", "/sources", "/source",
 })
 
@@ -164,7 +164,12 @@ def memory_json(row: dict) -> dict:
     out = {
         "id": row["source"], "text": row["text"], "kind": kind_of(row["source"], tags),
         "tags": [t for t in tags if t != "memory"], "at": _when(row.get("created_at")),
+        "category": categories.of(tags),
     }
+    if seen := row.get("verified_at"):
+        out["confirmed"] = _when(seen)
+    if not row.get("retired") and freshness.stale(tags, row.get("created_at"), row.get("verified_at")):
+        out["stale"] = True
     if old := memory.replaced(row):
         out["replaces"] = old
     if stamp := row.get("retired"):
@@ -190,12 +195,12 @@ def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> 
     return out
 
 
-def do_memories(limit: int, learned_only: bool) -> dict:
+def do_memories(limit: int, learned_only: bool, category: str | None = None) -> dict:
     settings = mcp_server._settings()
     if not learned_only:
-        return {"memories": [memory_json(r) for r in memory.recent(settings, limit)]}
+        return {"memories": [memory_json(r) for r in memory.recent(settings, limit, category=category)]}
     rows = (db.chunks(settings)
-            .find({"tags": {"$all": ["memory", "learned"]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+            .find({"tags": {"$all": ["memory", "learned", *([categories.tag(category)] if category else [])]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "verified_at": 1,
                                                                  "replaces": 1, "learned.replaces": 1})
             .sort("created_at", -1).limit(limit))
     return {"memories": [memory_json(r) for r in rows]}
@@ -208,9 +213,29 @@ def do_feedback(source: str, helpful: bool, query: str | None, why: str | None, 
     return {"source": score.source, "value": round(score.value, 3), "judgements": score.n}
 
 
-def do_remember(fact: str, tags: list[str], replaces: str | None = None) -> dict:
-    out = {"id": memory.remember(mcp_server._settings(), fact, tags or None, replaces=replaces)}
+def do_stale(limit: int) -> dict:
+    return {"memories": [memory_json(r) for r in freshness.waiting(mcp_server._settings(), limit)]}
+
+
+def do_confirm(source: str) -> dict:
+    at = freshness.verify(mcp_server._settings(), source)
+    return {"id": source, "confirmed": _when(at)}
+
+
+def do_remember(fact: str, tags: list[str], replaces: str | None = None, category: str | None = None) -> dict:
+    out = {"id": memory.remember(mcp_server._settings(), fact, tags or None, replaces=replaces, category=category)}
     return {**out, "replaced": replaces} if replaces else out
+
+
+def do_categories() -> dict:
+    found = categories.counts(mcp_server._settings())
+    return {"categories": [{"name": name, "about": categories.CATEGORIES.get(name, "not sorted yet"), "count": n}
+                           for name, n in found.items()]}
+
+
+def do_categorize(source: str, category: str | None) -> dict:
+    categories.assign(mcp_server._settings(), source, category)
+    return {"id": source, "category": category}
 
 
 def do_forget(source: str) -> dict:
@@ -316,11 +341,15 @@ def do_open_closed(limit: int) -> dict:
     } for r in openitems.Store(mcp_server._settings()).recent(limit)]}
 
 
-def do_profile() -> dict:
+def do_profile(sections: list[str] | None = None, project: str | None = None, compact: bool = False) -> dict:
     from . import learn
+    from . import profile as shape
 
     doc = learn.profile(mcp_server._settings())
-    return {"text": doc["text"], "written": _when(doc.get("written"))} if doc else {"text": "", "written": None}
+    if not doc:
+        return {"text": "", "written": None, "sections": {}}
+    text = shape.assemble(doc["text"], sections, project, compact) if sections or project or compact else doc["text"]
+    return {"text": text, "written": _when(doc.get("written")), "sections": shape.split(doc["text"])}
 
 
 def do_status() -> dict:
@@ -436,7 +465,10 @@ def register(server, verifier) -> None:
 
     @route("/memories", "GET", READ)
     async def memories(request: Request) -> dict:
-        return await run(do_memories, _int(request, "limit", 30, 1, 200), _flag(request, "learned"))
+        if _flag(request, "stale"):
+            return await run(do_stale, _int(request, "limit", 30, 1, 200))
+        return await run(do_memories, _int(request, "limit", 30, 1, 200), _flag(request, "learned"),
+                         _category(request.query_params.get("category")))
 
     @route("/memories", "POST", WRITE, status=201)
     async def remember(request: Request) -> dict:
@@ -444,7 +476,21 @@ def register(server, verifier) -> None:
         replaces = body.get("replaces")
         if replaces is not None and not (isinstance(replaces, str) and _MEMORY_ID.match(replaces)):
             raise Refused(400, "replaces must be a memory id, memory:xxxxxxxxxxxx")
-        return await run(do_remember, _text(body, "fact", MAX_FACT), _tags(body.get("tags")), replaces)
+        return await run(do_remember, _text(body, "fact", MAX_FACT), _tags(body.get("tags")), replaces,
+                         _category(body.get("category")))
+
+    @route("/categories", "GET", READ)
+    async def category_counts(request: Request) -> dict:
+        return await run(do_categories)
+
+    @route("/memories/{id}/category", "PUT", WRITE)
+    async def categorize(request: Request) -> dict:
+        body = await _body(request)
+        return await run(do_categorize, _memory_id(request), _category(body.get("category")))
+
+    @route("/memories/{id}/confirm", "POST", WRITE)
+    async def confirm(request: Request) -> dict:
+        return await run(do_confirm, _memory_id(request))
 
     @route("/feedback", "POST", WRITE, status=201)
     async def rate(request: Request) -> dict:
@@ -508,7 +554,9 @@ def register(server, verifier) -> None:
 
     @route("/profile", "GET", READ)
     async def profile(request: Request) -> dict:
-        return await run(do_profile)
+        wanted = [s for s in (request.query_params.get("sections") or "").split(",") if s]
+        return await run(do_profile, wanted or None, (request.query_params.get("project") or "")[:80] or None,
+                         _flag(request, "compact"))
 
     @route("/open", "GET", READ)
     async def open_list(request: Request) -> dict:
@@ -536,6 +584,15 @@ def _open_id(request: Request) -> str:
     if not openitems.ITEM_ID.match(ident):
         raise Refused(400, "an open item's id looks like open:0123456789ab")
     return ident
+
+
+def _category(value: object) -> str | None:
+    """A category name from a request, or None for none. Anything off the list is refused."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or value not in categories.CATEGORIES:
+        raise Refused(400, "category must be one of: " + ", ".join(categories.NAMES))
+    return value
 
 
 def _memory_id(request: Request) -> str:

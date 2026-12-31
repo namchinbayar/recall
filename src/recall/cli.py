@@ -473,6 +473,68 @@ def learned_cmd(
                else "nothing learned yet")
 
 
+@app.command(name="categories")
+def categories_cmd(
+    name: Annotated[str | None, typer.Argument(help="List the memories of this category.")] = None,
+    backfill: Annotated[bool, typer.Option("--backfill", help="Sort every memory that has no category yet (one model call per 40).")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="With --backfill: how many would be sorted, and in how many calls.")] = False,
+    set_: Annotated[str | None, typer.Option("--set", help="Move one memory: memory:xxxxxxxxxxxx, then the category as the argument.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="How many to list, or with --backfill how many to sort (0: all).")] = 0,
+) -> None:
+    """Categories: how many memories each holds, the memories of one, and sorting those that have none."""
+    from . import categories
+    from .agent import memory
+
+    settings = config.load()
+    try:
+        if set_:
+            if not name:
+                raise SystemExit("name the category: recall categories --set memory:xxxxxxxxxxxx stack")
+            categories.assign(settings, set_, name)
+            typer.echo(f"{set_} is now in {name}")
+        elif backfill:
+            waiting = categories.unsorted(settings, limit)
+            calls = -(-len(waiting) // categories.BATCH)
+            if dry_run or not waiting:
+                typer.echo(f"{len(waiting)} memories have no category; sorting them takes {calls} model call(s)")
+                return
+            from . import learn
+
+            ask, usage, model = learn.make_learner()
+            done, left = categories.backfill(settings, ask, typer.echo, limit)
+            typer.echo(f"sorted {done}, left {left} unsorted ({model}: {usage['input']} tokens in, {usage['output']} out)")
+        elif name:
+            for r in memory.recent(settings, limit, category=name):
+                typer.echo(f"{r['source']}  {r['created_at'].astimezone():%Y-%m-%d}  {r['text']}")
+        else:
+            for label, n in categories.counts(settings).items():
+                typer.echo(f"{n:>5}  {label}")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+
+
+@app.command(name="stale")
+def stale_cmd(
+    confirm: Annotated[str | None, typer.Option("--confirm", help="Say this one still holds: memory:xxxxxxxxxxxx.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="How many to list (0: all).")] = 20,
+) -> None:
+    """Memories nobody confirmed for longer than their category allows, the longest unconfirmed first."""
+    from . import categories, freshness
+
+    settings = config.load()
+    try:
+        if confirm:
+            typer.echo(f"{confirm} confirmed {freshness.verify(settings, confirm).astimezone():%Y-%m-%d}")
+            return
+        rows = freshness.waiting(settings, limit)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    for r in rows:
+        at = freshness.checked(r.get("created_at"), r.get("verified_at"))
+        typer.echo(f"{r['source']}  {at.astimezone():%Y-%m-%d}  [{categories.of(r.get('tags') or []) or categories.NONE}]  {r['text']}")
+    typer.echo(f"{len(rows)} stale; `recall stale --confirm <id>` says one still holds" if rows else "nothing is stale")
+
+
 @app.command(name="catch-up")
 def catch_up_cmd(
     days: Annotated[int, typer.Option("--days", "-d", help="How far back to look.")] = 7,

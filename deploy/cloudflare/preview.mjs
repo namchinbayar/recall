@@ -33,9 +33,10 @@ const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString().r
 let serial = 0;
 const id = () => `memory:${(++serial).toString(16).padStart(12, "0")}`;
 const memories = [
-	{ id: id(), text: "The reading lamp in the study uses a warm 2700 K bulb.", kind: "learned", tags: ["learned"], at: ago(300) },
-	{ id: id(), text: "Tea is oolong in the morning and rooibos after four, never with sugar.", kind: "learned", tags: ["learned", "habits"], at: ago(2900) },
+	{ id: id(), text: "The reading lamp in the study uses a warm 2700 K bulb.", kind: "learned", tags: ["learned"], category: "devices", at: ago(300) },
+	{ id: id(), text: "Tea is oolong in the morning and rooibos after four, never with sugar.", kind: "learned", tags: ["learned", "habits"], category: "routines", at: ago(2900) },
 	{ id: id(), text: "The bicycle is serviced every March at the shop on the corner.", kind: "memory", tags: [], at: ago(9000) },
+	{ id: id(), text: "The home server runs the backups at two every night.", kind: "memory", tags: [], category: "stack", at: ago(400000), stale: true },
 ];
 const retired = [
 	{ id: id(), text: "Tea is green in the morning.", kind: "learned", tags: ["learned"], at: ago(20000), retired: { at: ago(2900), why: "replaced by a newer fact", by: memories[1].id } },
@@ -134,9 +135,28 @@ async function sample(method, url, body) {
 			.filter((row) => row.score > 0).sort((a, b) => b.score - a.score);
 		return [200, { query: asked.q, hits }];
 	}
+	if (method === "GET" && path === "/memories" && q.get("stale") === "1") {
+		return [200, { memories: memories.filter((m) => m.stale) }];
+	}
+	if (method === "POST" && /^\/memories\/[^/]+\/confirm$/.test(path)) {
+		const row = memories.find((m) => m.id === decodeURIComponent(path.split("/")[2]));
+		if (row) { delete row.stale; row.confirmed = ago(0); }
+		return [200, { id: row?.id, confirmed: row?.confirmed }];
+	}
 	if (method === "GET" && path === "/memories") {
-		const rows = q.get("learned") === "1" ? memories.filter((m) => m.kind === "learned") : memories;
+		const rows = (q.get("learned") === "1" ? memories.filter((m) => m.kind === "learned") : memories)
+			.filter((m) => !q.get("category") || m.category === q.get("category"));
 		return [200, { memories: rows.slice(0, Number(q.get("limit") ?? 30)) }];
+	}
+	if (method === "GET" && path === "/categories") {
+		const names = ["identity", "preferences", "stack", "projects", "people", "devices", "health", "money", "places", "routines"];
+		return [200, { categories: [...names, "uncategorized"].map((name) => ({
+			name, about: "", count: memories.filter((m) => (m.category ?? "uncategorized") === name).length })) }];
+	}
+	if (method === "PUT" && /^\/memories\/[^/]+\/category$/.test(path)) {
+		const row = memories.find((m) => m.id === decodeURIComponent(path.split("/")[2]));
+		if (row) row.category = body.category ?? null;
+		return [200, { id: row?.id, category: body.category ?? null }];
 	}
 	if (method === "POST" && path === "/memories") {
 		if (typeof body?.fact !== "string" || !body.fact.trim()) return [400, { error: "fact is missing" }];

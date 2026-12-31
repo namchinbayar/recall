@@ -38,7 +38,7 @@ turn; and `previous` is the user's message before this one, which is searched
 together with a short follow-up ("and the other one?") that says nothing alone.
 
     {"op": "turn", "message": "...", "response": "...", "session_id": "...", "platform": "cli"}
-    {"op": "profile"}
+    {"op": "profile", "sections": ["preferences", ...]?, "project": "name"?, "compact": true?}
     {"op": "status"}
 
 `turn` keeps one finished exchange, whole, for `recall learn` (learn.py); it is
@@ -250,18 +250,27 @@ def turn(settings: Settings, req: dict, record: Callable[[dict], str] | None = N
 _profile_cache: dict = {"at": 0.0, "value": None}
 
 
-def profile(settings: Settings, load: Callable[[Settings], dict | None] | None = None) -> dict:
-    """The standing profile, read from the database at most once a minute."""
+def profile(settings: Settings, load: Callable[[Settings], dict | None] | None = None, *,
+            sections: list[str] | None = None, project: str | None = None, compact: bool = False) -> dict:
+    """The standing profile, read from the database at most once a minute. `sections`, `project`
+    and `compact` ask for part of it (profile.py); without them it is the whole text."""
     from . import learn
+    from . import profile as shape
 
     now = time.monotonic()
     if load is not None or now - _profile_cache["at"] > 60:
         doc = (load or learn.profile)(settings)
         value = {"text": doc["text"], "written": doc["written"].isoformat()} if doc else {"text": ""}
-        if load is not None:
-            return {"ok": True, **value}
-        _profile_cache.update(at=now, value=value)
-    return {"ok": True, **_profile_cache["value"]}
+        if load is None:
+            _profile_cache.update(at=now, value=value)
+    else:
+        value = _profile_cache["value"]
+    if value["text"] and (sections or project or compact):
+        try:
+            value = {**value, "text": shape.assemble(value["text"], sections, project, compact)}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+    return {"ok": True, **value}
 
 
 def status(settings: Settings) -> dict:
@@ -435,7 +444,11 @@ def answer(
         if req.get("op") == "turn":
             return turn(settings, req)
         if req.get("op") == "profile":
-            return profile(settings)
+            wanted = req.get("sections")
+            part = {**({"sections": [str(x) for x in wanted]} if isinstance(wanted, list) and wanted else {}),
+                    **({"project": str(req["project"])} if req.get("project") else {}),
+                    **({"compact": True} if req.get("compact") else {})}
+            return profile(settings, **part)
         if req.get("op") == "status":
             return status(settings)
         if req.get("op") == "open_items":

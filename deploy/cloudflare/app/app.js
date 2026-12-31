@@ -319,6 +319,17 @@ async function forget(memory, after) {
 	}
 }
 
+/** Still true: the memory counts as confirmed today and stops being marked stale. */
+async function confirmMemory(memory, after) {
+	try {
+		await api(`/memories/${encodeURIComponent(memory.id)}/confirm`, { method: "POST" });
+		toast("Confirmed");
+		after();
+	} catch (error) {
+		if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+	}
+}
+
 /** Helped / Misled under a search hit: later searches lean on that source a little more or less. */
 function rateButtons(hit, q) {
 	const row = el("div", { class: "row-actions" });
@@ -386,22 +397,51 @@ const page = (name, tone, tally, ...body) => win({ name, tone, count: tally, hea
 const TONES = { memory: "gold", learned: "gold", chat: "gold", session: "violet", digest: "violet" };
 const toneOf = (kind) => TONES[kindOf(kind)] ?? "blue";
 
-function memoryRow(memory, after) {
+/** A memory's category as a picker: choosing another one moves the memory there. */
+function categoryPicker(memory, names, after) {
+	const pick = el("select", { class: "category-pick", "aria-label": "Category" },
+		el("option", { value: "" }, "No category"),
+		names.map((name) => el("option", { value: name }, name)));
+	pick.value = memory.category ?? "";
+	pick.onchange = async () => {
+		pick.disabled = true;
+		try {
+			await api(`/memories/${encodeURIComponent(memory.id)}/category`, { method: "PUT", body: { category: pick.value || null } });
+			toast(pick.value ? `Moved to ${pick.value}` : "Category removed");
+			after();
+		} catch (error) {
+			pick.value = memory.category ?? "";
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		} finally {
+			pick.disabled = false;
+		}
+	};
+	return pick;
+}
+
+function memoryRow(memory, after, categories = []) {
 	const retired = memory.retired;
-	const tags = (memory.tags ?? []).filter((tag) => tag !== "learned");
+	const tags = (memory.tags ?? []).filter((tag) => tag !== "learned" && !tag.startsWith("category:"));
 	return el("div", { class: "row" },
 		el("div", { class: "row-meta" },
 			el("span", { class: `label kind-${kindOf(memory.kind)}` },
 				[memory.kind === "learned" ? "Learned from a chat" : "Memory", day(memory.at)].filter(Boolean).join(" · ")),
+			!retired && categories.length ? categoryPicker(memory, categories, after)
+				: memory.category ? el("span", { class: "label" }, memory.category) : null,
 		),
 		el("p", {}, memory.text),
+		memory.stale ? el("p", { class: "small muted" },
+			`Not confirmed since ${day(memory.confirmed ?? memory.at)}. Still true?`) : null,
 		retired ? el("p", { class: "small muted" },
 			[`Retired ${day(retired.at)}`.trim(), retired.why].filter(Boolean).join(": ")) : null,
 		!retired && memory.replaces ? el("p", { class: "small muted" }, "Corrects an earlier memory, kept under Retired") : null,
 		tags.length ? el("div", { class: "tags" }, tags.map((tag) => el("span", {}, tag))) : null,
 		el("div", { class: "row-actions" }, retired
 			? el("button", { class: "button quiet", type: "button", onclick: () => restore(memory, after) }, "Restore")
-			: el("button", { class: "button quiet", type: "button", onclick: () => forget(memory, after) }, "Forget")),
+			: [
+				memory.stale ? el("button", { class: "button quiet", type: "button", onclick: () => confirmMemory(memory, after) }, "Still true") : null,
+				el("button", { class: "button quiet", type: "button", onclick: () => forget(memory, after) }, "Forget"),
+			]),
 	);
 }
 
@@ -708,27 +748,46 @@ const arrow = () => icon("M5 12h14M13 6l6 6-6 6");
 // ----- memories --------------------------------------------------------------
 
 async function memories({ params, paint }) {
-	const showing = ["learned", "retired"].includes(params.get("show")) ? params.get("show") : "all";
+	const showing = ["learned", "stale", "retired"].includes(params.get("show")) ? params.get("show") : "all";
+	const whole = showing === "retired" || showing === "stale";      // lists that categories do not narrow
+	const category = whole ? "" : params.get("category") ?? "";
 	document.title = "Memories · recall";
-	const frame = (status, ...body) => page("memories", "gold", null,
+	const href = (show, cat) => {
+		const query = new URLSearchParams({ ...(show === "all" ? {} : { show }), ...(cat ? { category: cat } : {}) });
+		return `/memories${query.size ? `?${query}` : ""}`;
+	};
+	const frame = (status, found, ...body) => page("memories", "gold", null,
 		chips(showing, [
-			["all", "All", status?.memories], ["learned", "Learned from chats", status?.learned], ["retired", "Retired", status?.retired],
-		], (value) => (value === "all" ? "/memories" : `/memories?show=${value}`)),
+			["all", "All", status?.memories], ["learned", "Learned from chats", status?.learned],
+			["stale", "Stale"], ["retired", "Retired", status?.retired],
+		], (value) => href(value, value === "retired" || value === "stale" ? "" : category)),
+		// Browse by category: every category that holds something, and the one being shown.
+		found && !whole ? chips(category, [
+			["", "Any category"],
+			...found.filter((c) => c.name !== "uncategorized" && (c.count || c.name === category)).map((c) => [c.name, c.name, c.count]),
+		], (value) => href(showing, value), "Category") : null,
 		...body);
-	paint(frame(null, wait(), wait()));
+	paint(frame(null, null, wait(), wait()));
 
 	const load = async () => {
-		const [status, data] = await Promise.all([
+		const list = new URLSearchParams({ limit: "200", ...(showing === "learned" ? { learned: "1" } : {}), ...(category ? { category } : {}) });
+		const [status, data, sorted] = await Promise.all([
 			api("/status"),
-			showing === "retired" ? api("/retired?limit=100") : api(`/memories?limit=200${showing === "learned" ? "&learned=1" : ""}`),
+			showing === "retired" ? api("/retired?limit=100")
+				: showing === "stale" ? api("/memories?stale=1&limit=200") : api(`/memories?${list}`),
+			api("/categories").catch(() => ({ categories: [] })),      // an older server has none: the page still lists
 		]);
 		const rows = data.memories ?? [];
-		const none = {
+		const found = sorted.categories ?? [];
+		const names = found.map((c) => c.name).filter((name) => name !== "uncategorized");
+		const none = category ? `Nothing in ${category} yet.` : {
 			all: "No memories yet. Save a fact from Home and it shows up here.",
 			learned: "Nothing learned from your chats yet.",
+			stale: "Nothing is stale. A memory shows here when nobody confirmed it for a long time.",
 			retired: "Nothing retired. A memory is retired when a newer fact replaces it.",
 		}[showing];
-		paint(frame(status, rows.length ? el("div", { class: "list" }, rows.map((memory) => memoryRow(memory, reload))) : empty(none)));
+		paint(frame(status, found, rows.length
+			? el("div", { class: "list" }, rows.map((memory) => memoryRow(memory, reload, names))) : empty(none)));
 	};
 	const reload = () => load().catch((error) => { if (!(error instanceof SignedOut)) toast(error.message, { error: true }); });
 	await load();

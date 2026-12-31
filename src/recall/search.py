@@ -67,6 +67,7 @@ class Hit:
     score: float
     tags: list[str]
     created_at: datetime | None = None
+    verified_at: datetime | None = None   # memories only: when someone last said it is still true
     session: str | None = None   # events only: the conversation the exchange belongs to
     reranked: bool = False       # `score` is the cluster's $rerank score, not the retriever's
 
@@ -125,7 +126,7 @@ def text_stage(
 
 _PROJECT = {"$project": {
     "_id": 0, "source": 1, "title": 1, "chunk_index": 1, "text": 1, "tags": 1, "created_at": 1,
-    "session": "$event.meta.session_id", "score": {"$meta": "score"},
+    "verified_at": 1, "session": "$event.meta.session_id", "score": {"$meta": "score"},
 }}
 
 
@@ -282,7 +283,7 @@ def browse(settings: Settings, window: when_mod.Window, limit: int, tags: list[s
     found: list[Hit] = []
     for coll in db.search_collections(settings):
         rows = coll.find(match, {"_id": 0, "source": 1, "title": 1, "chunk_index": 1, "text": 1, "tags": 1,
-                                 "created_at": 1, "event": 1}).sort("created_at", -1).limit(BROWSE_CHUNKS)
+                                 "created_at": 1, "verified_at": 1, "event": 1}).sort("created_at", -1).limit(BROWSE_CHUNKS)
         for d in rows:
             session = ((d.pop("event", None) or {}).get("meta") or {}).get("session_id")
             found.append(Hit(**d, score=0.0, session=session))

@@ -302,7 +302,10 @@ def on_start(event: dict[str, Any], config: dict[str, Any], ask: Ask) -> str:
     parts = [intro(config)]
     if config["profile"]:
         try:
-            reply = ask({"op": "profile"}, min(float(config["timeout"]), 2.0))
+            # In a project folder, the profile's Projects and Lately are narrowed to that project.
+            here = os.path.basename(project(folder(str(event.get("cwd") or ""))).rstrip("/"))
+            wanted = {"op": "profile", **({"project": here} if here not in ("", "~") else {})}
+            reply = ask(wanted, min(float(config["timeout"]), 2.0))
             if reply.get("ok") and str(reply.get("text") or "").strip():
                 parts.append(f"## What recall knows about {config['owner']}\n"
                              "A profile recall keeps from the assistants' notes and from earlier conversations. "

@@ -59,7 +59,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import db, embed, ingest, search, sync
+from . import categories, db, embed, ingest, search, sync
 from .agent import memory
 from .config import Settings, personal
 
@@ -122,6 +122,8 @@ it could change ("as of 2026-11-14"). No passwords, keys, tokens, card or ID num
 - When a fact corrects or replaces an entry marked [memory:...] in <known>, put that id in "replaces"; \
 otherwise leave "replaces" empty. Entries marked [note] are files and cannot be replaced: when one is \
 out of date, just state the new fact.
+- Give each fact its "category", where a person browsing the memory would look for it: identity, preferences, stack, projects, people, \
+devices, health, money, places or routines.
 
 retire: ids of [memory:...] entries the conversation shows are no longer true and that no new fact \
 replaces. Rare.
@@ -143,8 +145,9 @@ SCHEMA = {
         "note_body": {"type": "string"},
         "facts": {"type": "array", "items": {
             "type": "object",
-            "properties": {"fact": {"type": "string"}, "replaces": {"type": "string"}},
-            "required": ["fact", "replaces"], "additionalProperties": False,
+            "properties": {"fact": {"type": "string"}, "replaces": {"type": "string"},
+                           "category": {"type": "string", "enum": list(categories.NAMES)}},
+            "required": ["fact", "replaces", "category"], "additionalProperties": False,
         }},
         "retire": {"type": "array", "items": {
             "type": "object",
@@ -238,6 +241,7 @@ class Proposal:
     note_body: str = ""
     facts: list[tuple[str, str]] = field(default_factory=list)      # (fact, id it replaces or "")
     retire: list[tuple[str, str]] = field(default_factory=list)     # (id, why)
+    categories: dict[str, str] = field(default_factory=dict)        # fact, spaces folded -> its category
 
 
 @dataclass
@@ -371,14 +375,15 @@ class Store:
 
     # writing
     def add_fact(self, fact: str, vector: list[float], when: datetime, session_id: str, replaces: str | None,
-                 agent: str | None = None) -> str:
+                 agent: str | None = None, category: str | None = None) -> str:
         origin = CLAUDE if agent == CLAUDE else "hermes"
         learned = {"from": origin, "session": session_id, "at": datetime.now(timezone.utc), "replaces": replaces}
         tags = ["learned", origin] if origin == CLAUDE else LEARNED_TAGS
         if replaces:
             previous = db.chunks(self.settings).find_one({"source": replaces}, {"tags": 1}) or {}
             tags = [*tags, *(t for t in previous.get("tags", []) if t.startswith("project:"))]
-        return memory.remember(self.settings, fact, tags, vector=vector, created_at=when, extra={"learned": learned})
+        return memory.remember(self.settings, fact, tags, vector=vector, created_at=when, extra={"learned": learned},
+                               category=category)
 
     def retire(self, source: str, why: str, by: str | None, session_id: str) -> int:
         return memory.retire(self.settings, source, why, by, session_id)
@@ -510,7 +515,9 @@ def parse(text: str) -> Proposal:
         data = json.loads(text)
         facts = [(str(f["fact"]), str(f.get("replaces") or "")) for f in data.get("facts") or []]
         gone = [(str(r["id"]), str(r.get("why") or "")) for r in data.get("retire") or []]
-        return Proposal(str(data.get("note_title") or "").strip(), str(data.get("note_body") or "").strip(), facts, gone)
+        sorted_ = {" ".join(str(f["fact"]).split()): str(f["category"]) for f in data.get("facts") or []
+                   if f.get("category") in categories.CATEGORIES}
+        return Proposal(str(data.get("note_title") or "").strip(), str(data.get("note_body") or "").strip(), facts, gone, sorted_)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise Declined(f"the reply was not the expected JSON ({type(exc).__name__})") from exc
 
@@ -557,7 +564,7 @@ def review(store: Store, p: Proposal, known: list[Known], learn: Callable[[str, 
             dropped.append(f"already known: {fact[:80]}")
         else:
             kept.append((fact, target if decision == "replaces" and target else replaces))
-    return Proposal(p.note_title, p.note_body, kept, p.retire), list({k.source: k for k in [*known, *shown.values()]}.values()), dropped
+    return Proposal(p.note_title, p.note_body, kept, p.retire, p.categories), list({k.source: k for k in [*known, *shown.values()]}.values()), dropped
 
 
 def apply(store: Store, session_id: str, turns: list[dict], known: list[Known], p: Proposal) -> Outcome:
@@ -581,7 +588,8 @@ def apply(store: Store, session_id: str, turns: list[dict], known: list[Known], 
         if near and near[0] not in gone and near[1] >= (SAME if near[0] == replaces else DUPLICATE):
             out.rejected.append(f"already known as {near[0]}: {fact[:80]}")
             continue
-        source = store.add_fact(fact, vector, when, session_id, replaces or None, turns[-1].get("agent"))
+        source = store.add_fact(fact, vector, when, session_id, replaces or None, turns[-1].get("agent"),
+                                **({"category": name} if (name := p.categories.get(fact)) else {}))
         out.added.append(source)
         if replaces and store.retire(replaces, "replaced by a newer fact", source, session_id):
             out.replaced.append(replaces)

@@ -12,6 +12,8 @@ tools even when the env file is missing; the call then reports what's wrong.
 
 from __future__ import annotations
 
+import os
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -26,18 +28,21 @@ from mcp.server.mcpserver import Elicit, Resolve
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import brief, config, ingest, vault
+from . import brief, categories, config, ingest, vault
 from .agent import tools as agent_tools
 from .metrics import store as mstore
 
 INSTRUCTIONS = """recall is the user's personal knowledge base: saved articles, notes and files, \
 durable memories, recent events (desktop notifications and Hermes conversations), and \
 machine metrics, shared by all their assistants. When you do not already know them, call \
-profile once at the start; call catch_up to see what they and their other assistants worked \
+profile once at the start (it takes sections, a project and compact, for only the part the task \
+needs); call catch_up to see what they and their other assistants worked \
 on lately and what was left open. When they say they did something that is on that list, or \
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
 When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
+A memory marked stale went unconfirmed for a long time: check it with them before relying on it, \
+then call confirm_memory if it still holds or correct it with replaces. \
 When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
 source id, so later searches lean on it a little more or less. \
 Rooms (list_rooms) are shared pools apart from their own memory, some shared with other people's \
@@ -46,7 +51,8 @@ name a room. \
 Search it before answering questions about their setup, \
 projects, past decisions, or anything they saved; time words in a query ("yesterday", \
 "last week") limit it to that window. When they state a lasting fact or preference, call \
-remember. Save useful pages or notes they ask to keep with save_url_or_file or save_note. \
+remember and give it a category; list_categories shows the categories and how much each holds, \
+and list_memories or search with category= browses one. Save useful pages or notes they ask to keep with save_url_or_file or save_note. \
 Encrypted vault entries are not reachable here; for those, tell them to run \
 `recall vault get "<words>"` in a terminal."""
 
@@ -143,6 +149,10 @@ def _run(name: str, args: dict) -> str:
 
 
 Project = Annotated[str | None, Field(description="Project name, e.g. recall. Separate from shared rooms.")]
+CategoryName = Literal["identity", "preferences", "stack", "projects", "people", "devices", "health", "money",
+                       "places", "routines"]
+assert CategoryName.__args__ == categories.NAMES
+Category = Annotated[CategoryName | None, Field(description=agent_tools.CATEGORY_HELP)]
 
 
 def _project(value: str | None, room: str | None = None) -> str | None:
@@ -165,6 +175,7 @@ def search(
     until: Annotated[str | None, Field(description="Only things up to and including this date, YYYY-MM-DD.")] = None,
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
     project: Project = None,
+    category: Annotated[CategoryName | None, Field(description="Only memories in this category.")] = None,
 ) -> str:
     """Hybrid search (meaning plus exact words, reranked) over saved material and memories.
     Scores near 1 are strong matches; below about 0.3 is weak. Each hit is a 700-character
@@ -173,32 +184,98 @@ def search(
     what happened or was said recently. Time words in the query (yesterday, last week,
     3 days ago, in October, since 2026-11-20) limit results to that window, and a query that is only
     a time ("what did I do yesterday") lists that window newest first; since/until set
-    the window exactly."""
+    the window exactly. A memory marked stale was not confirmed for a long time: treat it as a
+    lead to check, not as a fact."""
     if name := _project(project, room):
         if tags:
             raise ToolError("choose a project or tags. Project search matches project-tagged memories only")
         tags = [f"project:{name}"]
+    if category:
+        if tags or room:
+            raise ToolError("choose one of category, project, tags or room")
+        tags = [categories.tag(category)]
     found = _run("search_knowledge", {
         "query": query, "limit": limit, "tags": tags, "include_events": include_events,
         "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until, "room": room,
     })
-    return found + FEEDBACK_HINT if "\nsource: " in found else found
+    found = found + FEEDBACK_HINT if "\nsource: " in found else found
+    return found if room else found + introduction()
 
 
 FEEDBACK_HINT = "\n\n(If a hit clearly helped or misled, say so with feedback(source, helpful).)"
 
 
+ProfileSection = Literal["identity", "preferences", "stack", "projects", "focus"]
+
+
 @tool(READ_SCOPE, title="Who the user is", annotations=READ)
-def profile() -> str:
+def profile(
+    sections: Annotated[list[ProfileSection] | None, Field(description=(
+        "Only these parts: identity (who they are), preferences (how to work with them), stack "
+        "(machines and tools), projects, focus (what they did lately). Default: all."))] = None,
+    project: Annotated[str | None, Field(description=(
+        "The project being worked on: Projects and Lately are narrowed to it."))] = None,
+    compact: Annotated[bool, Field(description=(
+        "Only who they are and how to work with them, about 100 words, for a small context."))] = False,
+) -> str:
     """The standing profile of the user that recall keeps for all their assistants: who they are,
     how they like to work, their machines and tools, their projects, and what they did lately.
-    Rewritten from their assistants' notes and memories when they change."""
+    Rewritten from their assistants' notes and memories when they change. Ask for the parts the
+    task needs: a coding session wants preferences, stack and its own project."""
     from . import learn
+    from . import profile as shape
 
     doc = learn.profile(_settings())
     if not doc:
         return "no profile yet: `recall learn` writes one from their notes and memories"
-    return f"(written {doc['written']:%Y-%m-%d %H:%M} UTC from {doc.get('sources', '?')} notes and memories)\n\n{doc['text']}"
+    _introduced()
+    try:
+        text = shape.assemble(doc["text"], sections, (project or "").strip() or None, compact)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"(written {doc['written']:%Y-%m-%d %H:%M} UTC from {doc.get('sources', '?')} notes and memories)\n\n{text}"
+
+
+# A client with no hook learns who the user is only if it asks. So the first search a caller makes
+# brings the compact profile along, once per caller in INTRODUCE_EVERY seconds: long enough to cover
+# a conversation, short enough that the next one gets it again. Calling profile counts as having it.
+INTRODUCE_EVERY = 30 * 60
+_introduced_at: dict[str, float] = {}
+
+
+def _caller() -> str:
+    access = get_access_token()
+    return f"{access.client_id}:{access.subject or ''}" if access else "local"
+
+
+def _introduced() -> None:
+    _introduced_at[_caller()] = time.monotonic()
+
+
+def introduction() -> str:
+    """The compact profile for a caller that has not had the profile lately, else nothing. Never for
+    a member or a key limited to rooms, and never a reason for a search to fail."""
+    from . import learn, online
+    from . import profile as shape
+
+    if os.environ.get("RECALL_PROFILE_WITH_SEARCH", "1") == "0":
+        return ""
+    try:
+        access = get_access_token()
+        if member() is not None or online.rooms_of(access) is not None:
+            return ""
+        last = _introduced_at.get(_caller())
+        if last is not None and time.monotonic() - last < INTRODUCE_EVERY:
+            return ""
+        doc = learn.profile(_settings())
+        text = shape.assemble(doc["text"], compact=True) if doc else ""
+    except Exception:
+        return ""
+    if not text:
+        return ""
+    _introduced()
+    return ("\n\n---\nWho you are helping (from recall's profile; call profile for projects, tools and recent "
+            f"work):\n{text}")
 
 
 @tool(READ_SCOPE, title="Catch up", annotations=READ)
@@ -317,16 +394,17 @@ def remember(
     project: Project = None,
     confidence: Annotated[Literal["confirmed", "inferred"] | None, Field(
         description="Confirmed only for a direct user statement. Use inferred for an interpretation.")] = None,
+    category: Category = None,
 ) -> str:
     """Store one durable fact (a preference, decision, correction, or fact about their setup).
-    To correct a stored memory, pass its id in replaces rather than forgetting it."""
-    if any(t.startswith(("project:", "confidence:")) for t in tags or []):
-        raise ToolError("use project and confidence separately from tags")
+    Give it a category. To correct a stored memory, pass its id in replaces rather than forgetting it."""
+    if any(t.startswith(("project:", "confidence:", "category:")) for t in tags or []):
+        raise ToolError("use project, confidence and category separately from tags")
     if name := _project(project, room):
         tags = [*(tags or []), f"project:{name}"]
     if confidence:
         tags = [*(tags or []), f"confidence:{confidence}"]
-    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces, "room": room})
+    return _run("remember", {"fact": fact, "tags": tags, "replaces": replaces, "room": room, "category": category})
 
 
 @tool(FORGET_SCOPE, title="Forget a memory", meta=WIDGET_CALL, annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
@@ -363,10 +441,58 @@ def list_memories(
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
     project: Project = None,
+    category: Annotated[CategoryName | None, Field(description="Only memories in this category.")] = None,
+    stale: Annotated[bool, Field(description=(
+        "Only memories nobody confirmed for too long, the longest unconfirmed first."))] = False,
 ) -> str:
-    """Recent memories grouped by exact text with confidence and possible conflicts. Check both before correcting."""
+    """Recent memories grouped by exact text with confidence, category and possible conflicts. Check both
+    before correcting. list_categories shows how many each category holds. One marked stale went
+    unconfirmed for longer than its category allows: ask the user, then confirm_memory if it still
+    holds or remember(..., replaces=) if it changed. stale=true lists only those."""
+    if stale and (room or project or category):
+        raise ToolError("stale lists all of the user's own stale memories; leave room, project and category out")
     name = _project(project, room)
-    return _run("list_memories", {"limit": limit, "room": room, "tag": f"project:{name}" if name else None})
+    return _run("list_memories", {"limit": limit, "room": room, "tag": f"project:{name}" if name else None,
+                                  "category": category, "stale": stale})
+
+
+@tool(WRITE_SCOPE, title="Confirm a memory still holds", annotations=ADD)
+def confirm_memory(
+    source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")],
+) -> str:
+    """Say a stored memory is still true today, so it stops being labeled stale. Only when the user
+    said so or it was just checked against the real thing; a memory that changed is corrected with
+    remember(..., replaces=) instead."""
+    from . import freshness
+
+    try:
+        at = freshness.verify(_settings(), source)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"{source} confirmed {at:%Y-%m-%d}"
+
+
+@tool(READ_SCOPE, title="List categories", annotations=READ)
+def list_categories() -> str:
+    """The fixed categories memories are sorted into, with how many memories each holds. Browse one
+    with list_memories(category=) or search(category=)."""
+    found = categories.counts(_settings())
+    return "\n".join(f"{n:>5}  {name}  ({categories.CATEGORIES.get(name, 'no category yet')})"
+                     for name, n in found.items() if n or name != categories.NONE)
+
+
+@tool(WRITE_SCOPE, title="Set a memory's category", annotations=ADD)
+def set_category(
+    source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")],
+    category: Annotated[CategoryName, Field(description=agent_tools.CATEGORY_HELP)],
+) -> str:
+    """Move one memory (and identical copies of it) to another category, when it sits in the wrong
+    one or in none."""
+    try:
+        categories.assign(_settings(), source, category)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"{source} is now in {category}"
 
 
 @tool(WRITE_SCOPE, title="Create a room", annotations=ADD)
