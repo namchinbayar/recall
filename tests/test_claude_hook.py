@@ -346,3 +346,43 @@ def test_the_plugin_runs_this_script_for_the_three_events():
     market = json.loads((HOOK.parents[2] / ".claude-plugin" / "marketplace.json").read_text())
     entry = market["plugins"][0]
     assert entry["name"] == manifest["name"] and (HOOK.parents[2] / entry["source"]).resolve() == root
+
+
+# ----- Codex: the same events, another name on the exchange ---------------------------------------
+
+def test_codex_runs_the_same_hooks_and_its_exchange_is_marked_codex(hook, monkeypatch):
+    recall = Recall(context=FOUND)
+    config = hook.load_config()
+    event = {"session_id": SESSION, "cwd": "/srv/app", "hook_event_name": "UserPromptSubmit", "turn_id": "t1",
+             "model": "some-model", "prompt": "Which compositor do I run on the desktop?"}
+    line = hook.run("prompt", json.dumps(event), config, recall, agent="codex")
+    assert json.loads(line)["hookSpecificOutput"] == {
+        "hookEventName": "UserPromptSubmit", "additionalContext": json.loads(line)["hookSpecificOutput"]["additionalContext"]}
+    stop = {"session_id": SESSION, "cwd": "/srv/app", "stop_hook_active": False, "last_assistant_message": "niri."}
+    assert hook.run("stop", json.dumps(stop), config, recall, agent="codex") == ""     # Stop takes JSON or nothing
+    assert recall.asked[-1]["op"] == "turn" and recall.asked[-1]["agent"] == "codex"
+    call(hook, "prompt", recall, prompt="And which bar do I run next to it on the desktop?")
+    call(hook, "stop", recall, last_assistant_message="waybar.")
+    assert recall.asked[-1]["agent"] == "claude"
+    # A Codex started from inside an SDK-driven Claude session inherits its entry point, and is still served.
+    assert not hook.skipped({"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}, agent="codex")
+    assert hook.skipped({"RECALL_HOOK": "off"}, agent="codex")
+
+
+def test_the_agent_is_named_on_the_command_line(hook, monkeypatch, capsys):
+    import io
+    seen = []
+    monkeypatch.setattr(hook, "run", lambda which, raw, agent="claude": seen.append((which, agent)) or "")
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    for argv in (["h", "stop"], ["h", "stop", "--agent", "codex"], ["h", "stop", "--agent", "other"],
+                 ["h", "stop", "codex"], ["h", "stop", "--model", "codex"]):
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        assert hook.main(argv) == 0
+    assert seen == [("stop", "claude"), ("stop", "codex")] and capsys.readouterr().err.count("usage:") == 3
+
+
+def test_the_codex_example_runs_the_script_as_codex():
+    hooks = json.loads((HOOK.parent / "codex-hooks.example.json").read_text())["hooks"]
+    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    for event, which in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("Stop", "stop")):
+        assert hooks[event][0]["hooks"][0]["command"].endswith(f"recall-claude-hook {which} --agent codex")

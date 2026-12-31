@@ -90,7 +90,7 @@ class FakeStore(learn.Store):
         self.retired[source] = {"text": self.memories.pop(source).text, "why": why, "by": by}
         return 1
 
-    def save_note(self, session_id, title, text, when, platform):
+    def save_note(self, session_id, title, text, when, platform, agent=None):
         self.saved_notes[session_id] = (title, text)
 
     def profile_material(self):
@@ -287,6 +287,20 @@ def test_a_claude_code_session_gives_facts_and_no_second_note():
     say(store, "and keep the old config around for a month please", "Kept.", session="c1", minutes_ago=30, agent="claude")
     learn.read_session(store, store.pending()[0], model(EMPTY, calls), NOW)
     assert "<earlier_note>" not in calls[1]
+
+
+def test_a_codex_session_gives_facts_and_its_own_note():
+    store, calls = FakeStore(), []
+    say(store, MOVED, "Noted, WezTerm it is.", session="x1", agent="codex")
+    reply = {**EMPTY, "note_title": "terminal change", "note_body": "## Decisions\n- WezTerm from now on.",
+             "facts": [{"fact": "Sam's terminal is WezTerm, as of 2026-11-14.", "replaces": OLD}]}
+    out = learn.read_session(store, store.pending()[0], model(reply, calls), NOW)
+
+    assert calls[0].startswith("Conversation with Codex in local, 2026-11-14.") and "kept elsewhere" not in calls[0]
+    assert "Codex: Noted, WezTerm it is." in calls[0] and "Hermes:" not in calls[0]
+    assert out.result == "learned" and store.agents[out.added[0]] == "codex"
+    # Nothing else records a Codex session, so its note is written here, as a Hermes conversation's is.
+    assert store.saved_notes["x1"][0].startswith("Session: terminal change")
 
 
 def test_small_talk_and_scheduled_reports_cost_no_model_call():

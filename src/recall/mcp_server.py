@@ -713,7 +713,9 @@ HOSTS = {
                     "model having to remember to call recall. Install them as well if they are not set up."),
     "claude-ai": ("claude.ai's personal preferences (Settings, then Profile), or a Project's instructions", ""),
     "cursor": (".cursor/rules/recall.mdc with `alwaysApply: true` in its front matter, or the global User Rules", ""),
-    "codex": ("~/.codex/AGENTS.md (every project) or AGENTS.md in one project", ""),
+    "codex": ("~/.codex/AGENTS.md (every project) or AGENTS.md in one project",
+              "Where Codex runs hooks, the ones in contrib/claude-hook/ (codex-hooks.example.json) do this better, "
+              "as they do for Claude Code. Install them as well if they are not set up."),
 }
 
 RULES = """\
