@@ -68,6 +68,17 @@ uv run recall stale --confirm memory:0123456789ab # this one still holds
 
 Assistants list them with `list_memories(stale=true)`; the web app's Memories page has a Stale view.
 
+### Device card
+
+`recall device` reads what a machine is off the machine itself: system, kernel, desktop, processor, memory, graphics, disks, the versions of named packages and the user services that run. It stores that as one source, `device:<hostname>`, in place of the last card, and only when something changed. A hand-written note about a computer can then no longer be the newest word on it.
+
+```sh
+uv run recall device --dry-run   # print the card, store nothing
+uv run recall device             # store it
+```
+
+`contrib/systemd/recall-device.service` runs it once a day. `RECALL_DEVICE_PACKAGES=niri,ghostty,...` names the packages to list in place of the default ones.
+
 ### Profile sections
 
 The profile `recall learn` keeps has five parts: identity, preferences, stack, projects and focus (what happened lately). Whoever asks can take only what it needs:

@@ -28,6 +28,8 @@ SAVE THINGS
                                                    --restore <id> brings a retired memory back
   recall categories [name] [--backfill] [--set ID] how many memories each category holds, the memories
                                                    of one; --backfill sorts those that have none
+  recall device [--dry-run] [--loop]               this machine's card (system, hardware, packages,
+                                                   services), read off the machine; stored when it changes
   recall stale [--confirm ID]                      memories nobody confirmed for too long; --confirm
                                                    says one still holds
 

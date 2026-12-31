@@ -513,6 +513,37 @@ def categories_cmd(
         raise SystemExit(str(exc)) from None
 
 
+@app.command(name="device")
+def device_cmd(
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the card and store nothing.")] = False,
+    loop: Annotated[bool, typer.Option("--loop", help="Keep running: read the machine again every --interval seconds.")] = False,
+    interval: Annotated[int, typer.Option("--interval", help="With --loop: seconds between reads.")] = 86400,
+    quiet: Annotated[bool, typer.Option("--quiet", help="Say something only when the card changed.")] = False,
+) -> None:
+    """This machine's card: system, kernel, desktop, hardware, named packages and running user
+    services, read off the machine and stored as device:<hostname>. Stored again only when it changed."""
+    import time
+
+    from . import device
+
+    if dry_run:
+        typer.echo(device.render(device.collect()))
+        return
+    settings = config.load()
+    while True:
+        try:
+            source, changed = device.write(settings, device.collect())
+            if changed or not quiet:
+                typer.echo(f"{source} {'updated' if changed else 'unchanged'}")
+        except Exception as exc:  # noqa: BLE001  a failed read must not end the loop
+            if not loop:
+                raise SystemExit(f"could not store the device card: {exc}") from None
+            typer.echo(f"recall device: {exc}", err=True)
+        if not loop:
+            return
+        time.sleep(max(interval, 60))
+
+
 @app.command(name="stale")
 def stale_cmd(
     confirm: Annotated[str | None, typer.Option("--confirm", help="Say this one still holds: memory:xxxxxxxxxxxx.")] = None,
