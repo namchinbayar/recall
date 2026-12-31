@@ -1,0 +1,27 @@
+{
+  "name": "recall",
+  "displayName": "recall memory",
+  "description": "recall as Claude Code's memory: each session starts with recall's profile of you and what earlier sessions left open, each prompt gets the few items recall holds on it, and each finished exchange goes to recall to learn from.",
+  "version": "0.1.0",
+  "homepage": "https://github.com/namchinbayar/recall/tree/main/contrib/claude-hook",
+  "repository": "https://github.com/namchinbayar/recall",
+  "keywords": ["memory", "recall", "hooks"],
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Hosted recall address",
+      "description": "Where your recall is hosted, such as https://recall.example.com. Leave empty on the machine recall runs on: the local socket is used there."
+    },
+    "agent_key": {
+      "type": "string",
+      "title": "Agent key",
+      "description": "An agent key of your hosted recall (rk_...), one whose SHA-256 is in its RECALL_AGENT_KEYS. Not needed with the local socket.",
+      "sensitive": true
+    },
+    "owner": {
+      "type": "string",
+      "title": "Your name",
+      "description": "How the added text names you. Empty: \"the user\"."
+    }
+  }
+}

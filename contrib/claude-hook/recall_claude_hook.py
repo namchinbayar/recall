@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""recall as Claude Code's memory: three hooks that talk to `recall serve`.
+"""recall as Claude Code's memory: three hooks that talk to `recall serve`, on this machine or hosted.
 
 Claude Code has no memory-provider interface, so recall reaches it the way the
 Hermes plugin reaches Hermes, through the moments Claude Code lets a program
@@ -16,8 +16,11 @@ means nothing is added. Each hook call is its own process, so what a
 conversation was given is kept in a small file per session under
 $XDG_RUNTIME_DIR/recall-claude (gone at reboot, which costs a repeat at most).
 
-It needs only the socket: no keys, no packages beyond the standard library. A
-hook that fails must never hold up a prompt, so every problem ends in exit 0
+On the machine recall runs on it needs only the socket: no keys, no packages
+beyond the standard library. Anywhere else (a cloud session, a laptop) it asks
+the hosted recall's /serve address over HTTPS with an agent key, and gets the
+same answers. The socket is used when it is there; the address when it is not.
+A hook that fails must never hold up a prompt, so every problem ends in exit 0
 with a line on stderr (Claude Code's debug log) and nothing added.
 
 Sessions another program drives through the SDK (entry points starting with
@@ -39,6 +42,9 @@ RECALL_CLAUDE_HOOK_CONFIG names:
     skip_project_files = true  # do not recall files of the folder Claude is working in
     learn = true             # hand each finished exchange to recall for `recall learn`
     socket = ""              # default $XDG_RUNTIME_DIR/recall.sock
+    url = ""                 # the hosted recall, for a machine without the socket (RECALL_URL is read too)
+    key_env = "RECALL_AGENT_KEY"   # the environment variable that holds the agent key for it
+    online_timeout = 6.0     # seconds to wait for the hosted recall, which is further away
 """
 
 from __future__ import annotations
@@ -50,6 +56,9 @@ import re
 import socket
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -70,7 +79,15 @@ DEFAULTS: dict[str, Any] = {
     "skip_project_files": True,
     "learn": True,
     "socket": "",
+    # A machine without the socket asks the hosted recall: url is its address (https://recall.example.com,
+    # with or without /serve), and the agent key is read from the environment variable key_env names.
+    "url": "",
+    "key_env": "RECALL_AGENT_KEY",
+    "online_timeout": 6.0,
 }
+# What the Claude Code plugin's options arrive as (see .claude-plugin/plugin.json).
+PLUGIN_URL, PLUGIN_KEY, PLUGIN_OWNER = "CLAUDE_PLUGIN_OPTION_URL", "CLAUDE_PLUGIN_OPTION_AGENT_KEY", "CLAUDE_PLUGIN_OPTION_OWNER"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 EVENTS = {"start": "SessionStart", "prompt": "UserPromptSubmit", "stop": "Stop"}
 MAX_SEEN = 200            # ids remembered per conversation
 MAX_PROMPTS = 20          # prompts kept between two Stops (a turn can be steered several times)
@@ -124,9 +141,64 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
             value = float(value)                # timeout = 3 means 3.0
         if type(value) is kind:                 # a wrong type keeps the default; `limit = true` is not 1
             config[key] = value
+    env = os.environ
     config["socket"] = config["socket"] or default_socket()
-    config["owner"] = config["owner"] or os.environ.get("RECALL_OWNER", "").strip() or "the user"
+    config["url"] = config["url"] or env.get("RECALL_URL", "").strip() or env.get(PLUGIN_URL, "").strip()
+    config["owner"] = (config["owner"] or env.get("RECALL_OWNER", "").strip() or env.get(PLUGIN_OWNER, "").strip()
+                       or "the user")
     return config
+
+
+def agent_key(config: dict[str, Any]) -> str:
+    return (os.environ.get(str(config["key_env"]), "") or os.environ.get(PLUGIN_KEY, "")).strip()
+
+
+def serve_url(url: str) -> str:
+    """The /serve address of the hosted recall `url` names. Raises ValueError for an address the key
+    must not travel to: anything but https, except on this machine."""
+    parts = urllib.parse.urlsplit(url.strip())
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("url must look like https://recall.example.com")
+    if parts.scheme == "http" and parts.hostname not in LOCAL_HOSTS:
+        raise ValueError("url must be https: the agent key is not sent in the clear")
+    path = parts.path.rstrip("/")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path if path.endswith("/serve") else path + "/serve", "", ""))
+
+
+class _Stay(urllib.request.HTTPRedirectHandler):
+    """The agent key goes to the address it was given for and nowhere a redirect points."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def ask_online(url: str, key: str, wait: float = 0.0) -> Ask:
+    """One request to the hosted recall's /serve, waiting at least `wait` seconds: it is further
+    away than the socket. The returned function raises OSError or ValueError when it cannot answer."""
+    def ask(request: dict[str, Any], timeout: float) -> dict[str, Any]:
+        if not key:
+            raise ValueError("no agent key set (the variable key_env names, RECALL_AGENT_KEY by default)")
+        req = urllib.request.Request(serve_url(url), data=json.dumps(request).encode(), method="POST", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "recall-claude-hook"})
+        try:
+            with urllib.request.build_opener(_Stay).open(req, timeout=max(timeout, wait)) as resp:
+                reply = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:      # recall's own refusal carries a reason worth logging
+            try:
+                reply = json.loads(exc.read())
+            except ValueError:
+                raise OSError(f"recall answered HTTP {exc.code}") from None
+        if not isinstance(reply, dict):
+            raise ValueError("unexpected reply from recall")
+        return reply
+    return ask
+
+
+def transport(config: dict[str, Any]) -> Ask:
+    """The socket when `recall serve` is on this machine, else the hosted recall when one is named."""
+    if config["url"] and not os.path.exists(config["socket"]):
+        return ask_online(config["url"], agent_key(config), float(config["online_timeout"]))
+    return ask_socket(config["socket"])
 
 
 def ask_socket(path: str) -> Ask:
@@ -305,7 +377,7 @@ def on_start(event: dict[str, Any], config: dict[str, Any], ask: Ask) -> str:
             # In a project folder, the profile's Projects and Lately are narrowed to that project.
             here = os.path.basename(project(folder(str(event.get("cwd") or ""))).rstrip("/"))
             wanted = {"op": "profile", **({"project": here} if here not in ("", "~") else {})}
-            reply = ask(wanted, min(float(config["timeout"]), 2.0))
+            reply = ask(wanted, min(float(config["timeout"]), 2.0))    # the hosted recall gets online_timeout
             if reply.get("ok") and str(reply.get("text") or "").strip():
                 parts.append(f"## What recall knows about {config['owner']}\n"
                              "A profile recall keeps from the assistants' notes and from earlier conversations. "
@@ -393,7 +465,7 @@ def run(which: str, raw: str, config: dict[str, Any] | None = None, ask: Ask | N
     if not isinstance(event, dict):
         raise ValueError("expected a JSON object on stdin")
     config = config or load_config()
-    text = HANDLERS[which](event, config, ask or ask_socket(config["socket"]))
+    text = HANDLERS[which](event, config, ask or transport(config))
     if not text:
         return ""
     return json.dumps({"hookSpecificOutput": {"hookEventName": EVENTS[which], "additionalContext": text}})

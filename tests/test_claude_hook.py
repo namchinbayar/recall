@@ -208,3 +208,141 @@ def test_state_is_private_survives_odd_ids_and_old_files_are_dropped(hook):
     os.utime(hook.state_file(SESSION), (old, old))
     hook.prune()
     assert not hook.state_file(SESSION).exists() and len(list(directory.iterdir())) == 1
+
+
+# ----- away from the socket: the hosted recall over HTTPS ----------------------------------------
+
+class Hosted:
+    """A stand-in for the hosted recall's /serve on a local port."""
+
+    def __init__(self, replies=None, status=200, redirect=""):
+        import http.server
+        import threading
+        self.seen: list[tuple[str, str, dict]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.seen.append((self.path, self.headers.get("Authorization", ""), body))
+                if redirect:
+                    self.send_response(302)
+                    self.send_header("Location", redirect)
+                    self.end_headers()
+                    return
+                data = json.dumps((replies or {}).get(body.get("op"), {"ok": True})).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def hosted():
+    made = []
+
+    def make(**options):
+        made.append(Hosted(**options))
+        return made[-1]
+    yield make
+    for server in made:
+        server.close()
+
+
+def test_without_the_socket_a_session_asks_the_hosted_recall_with_its_key(hook, hosted, tmp_path, monkeypatch):
+    server = hosted(replies={"context": FOUND})
+    monkeypatch.setenv("RECALL_URL", server.url)
+    monkeypatch.setenv("RECALL_AGENT_KEY", "rk_" + "a" * 48)
+    monkeypatch.setenv("RECALL_SOCKET", str(tmp_path / "no.sock"))
+    line = hook.run("prompt", json.dumps({"session_id": SESSION, "prompt": "Which compositor do I run on the desktop?"}))
+    assert FOUND["text"] in json.loads(line)["hookSpecificOutput"]["additionalContext"]
+    path, sent_key, body = server.seen[0]
+    assert (path, sent_key, body["op"]) == ("/serve", "Bearer rk_" + "a" * 48, "context")
+
+
+def test_the_socket_wins_when_it_is_there(hook, tmp_path, monkeypatch):
+    sock = tmp_path / "recall.sock"
+    sock.touch()
+    monkeypatch.setenv("RECALL_SOCKET", str(sock))
+    monkeypatch.setenv("RECALL_URL", "https://recall.example.com")
+    asked = []
+    monkeypatch.setattr(hook, "ask_socket", lambda path: asked.append(path) or "socket")
+    monkeypatch.setattr(hook, "ask_online", lambda *a: "online")
+    assert hook.transport(hook.load_config()) == "socket" and asked == [str(sock)]
+    sock.unlink()
+    assert hook.transport(hook.load_config()) == "online"
+    monkeypatch.delenv("RECALL_URL")
+    assert hook.transport(hook.load_config()) == "socket"       # nothing else to ask: the note says the socket is missing
+
+
+def test_the_plugins_options_name_the_address_the_key_and_the_owner(hook, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_URL", "https://recall.example.com/")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_AGENT_KEY", " rk_plugin ")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_OWNER", "Ada")
+    config = hook.load_config()
+    assert (config["url"], config["owner"], hook.agent_key(config)) == ("https://recall.example.com/", "Ada", "rk_plugin")
+    monkeypatch.setenv("RECALL_AGENT_KEY", "rk_env")
+    monkeypatch.setenv("RECALL_URL", "https://other.example.com")
+    config = hook.load_config()
+    assert (config["url"], hook.agent_key(config)) == ("https://other.example.com", "rk_env")
+
+
+def test_the_key_travels_only_over_https_and_only_to_serve(hook):
+    assert hook.serve_url("https://recall.example.com") == "https://recall.example.com/serve"
+    assert hook.serve_url("https://recall.example.com/serve/") == "https://recall.example.com/serve"
+    assert hook.serve_url("https://example.com/recall?x=1#y") == "https://example.com/recall/serve"
+    assert hook.serve_url("http://localhost:8765") == "http://localhost:8765/serve"
+    for bad in ("http://recall.example.com", "recall.example.com", "ftp://recall.example.com", ""):
+        with pytest.raises(ValueError):
+            hook.serve_url(bad)
+
+
+def test_a_refusal_carries_its_reason_and_a_redirect_is_not_followed(hook, hosted, capsys):
+    refused = hosted(replies={"profile": {"ok": False, "error": "sign-in or agent key required"}}, status=401)
+    assert hook.ask_online(refused.url, "rk_x")({"op": "profile"}, 2.0) == {"ok": False, "error": "sign-in or agent key required"}
+    elsewhere = hosted()
+    moved = hosted(redirect=elsewhere.url + "/serve")
+    with pytest.raises(OSError):
+        hook.ask_online(moved.url, "rk_x")({"op": "profile"}, 2.0)
+    assert elsewhere.seen == []                                  # the key went nowhere else
+    with pytest.raises(ValueError, match="no agent key"):
+        hook.ask_online(refused.url, "")({"op": "profile"}, 2.0)
+
+
+def test_a_hosted_recall_that_is_down_holds_nothing_up(hook, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RECALL_URL", "http://127.0.0.1:9")       # nothing listens there
+    monkeypatch.setenv("RECALL_AGENT_KEY", "rk_" + "a" * 48)
+    monkeypatch.setenv("RECALL_SOCKET", str(tmp_path / "no.sock"))
+    assert hook.run("prompt", json.dumps({"session_id": SESSION, "prompt": "Which compositor do I run?"})) == ""
+    assert "lookup failed" in capsys.readouterr().err
+    start = json.loads(hook.run("start", json.dumps({"session_id": SESSION, "cwd": "/srv/app"})))
+    assert "recall is the user's shared knowledge base" in start["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_plugin_runs_this_script_for_the_three_events():
+    root = HOOK.parent
+    manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text())
+    assert manifest["name"] == "recall" and manifest["userConfig"]["agent_key"]["sensitive"] is True
+    assert set(manifest["userConfig"]) == {"url", "agent_key", "owner"}
+    hooks = json.loads((root / "hooks" / "hooks.json").read_text())["hooks"]
+    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    for event, which in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("Stop", "stop")):
+        command = hooks[event][0]["hooks"][0]["command"]
+        assert command == f'python3 "${{CLAUDE_PLUGIN_ROOT}}"/{HOOK.name} {which}'
+    market = json.loads((HOOK.parents[2] / ".claude-plugin" / "marketplace.json").read_text())
+    entry = market["plugins"][0]
+    assert entry["name"] == manifest["name"] and (HOOK.parents[2] / entry["source"]).resolve() == root
