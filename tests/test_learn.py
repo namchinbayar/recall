@@ -345,3 +345,18 @@ def test_the_profile_is_rewritten_only_when_its_material_changed():
     assert learn.refresh_profile(store, leaky, NOW, force=True) == "secret"
     assert store.state["profile"]["text"].startswith("## Setup")                  # the old profile stays
     assert learn.estimate(store, [{"chars": 4_000}], "claude-sonnet-5-5")[1] < 0.05
+
+
+def test_a_codex_note_is_stored_where_the_next_session_in_its_folder_finds_it(monkeypatch):
+    from recall import openitems
+    kept = []
+    monkeypatch.setattr(learn.ingest, "store", lambda settings, source, title, text, tags, extra: kept.append(
+        {"source": source, "title": title, "chunk_index": 0, "text": text, "tags": tags, **extra}) or (source, 1))
+    body = "Conversation with Codex in ~/Projects/dots.\n\n## Still open\n- Move the bar config over."
+    learn.Store(None).save_note("x1", "Session: bar", body, NOW, "~/Projects/dots", "codex")
+    learn.Store(None).save_note("h1", "Session: chat", "## Still open\n- Call the dentist.", NOW, "telegram", "cloud")
+    codex, hermes = sorted(openitems.read_notes(kept), key=lambda n: n.source)
+    assert (codex.source, codex.kind, codex.folder) == ("session:codex:x1", "codex", "~/Projects/dots")
+    assert [i.text for i in codex.items] == ["Move the bar config over."] and kept[0]["tags"] == ["session-note", "codex"]
+    assert (hermes.source, hermes.kind, hermes.folder) == ("session:hermes:h1", "hermes", None)
+    assert kept[1]["tags"] == ["session-note", "hermes"] and "cwd" not in kept[1]["session"]

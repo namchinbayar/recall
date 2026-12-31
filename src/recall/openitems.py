@@ -243,13 +243,18 @@ class Session:
     title: str
     when: datetime | None
     folder: str | None
-    kind: str               # claude | hermes
+    kind: str               # claude | codex | hermes
     text: str
     items: list[Item] = field(default_factory=list)
 
     @property
     def digest(self) -> str:
         return hashlib.sha256(self.text.encode()).hexdigest()[:16]
+
+
+def kind_of(tags: list[str]) -> str:
+    """Whose session a note records: `recall learn` tags a Hermes or a Codex note with its name."""
+    return next((name for name in ("hermes", "codex") if name in tags), "claude")
 
 
 def read_notes(rows: list[dict]) -> list[Session]:
@@ -271,7 +276,7 @@ def read_notes(rows: list[dict]) -> list[Session]:
             if (key := item_id(source, line)) not in seen:      # the same bullet twice in one note is one item
                 seen.add(key)
                 items.append(Item(key, line, source, title, when))
-        out.append(Session(source, title, when, folder, "hermes" if "hermes" in (first.get("tags") or []) else "claude", text, items))
+        out.append(Session(source, title, when, folder, kind_of(first.get("tags") or []), text, items))
     out.sort(key=lambda s: s.when or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return out
 

@@ -61,7 +61,7 @@ def sessions(settings, days, project=None, *, now=None, load=None, store=None):
         out.append({
             "id": note.source, "title": title,
             "date": note.when.astimezone(when.zone()).date().isoformat() if note.when else "?",
-            "where": "Hermes" if note.kind == "hermes" else note.folder or "Claude Code",
+            "where": "Hermes" if note.kind == "hermes" else note.folder or ("Codex" if note.kind == "codex" else "Claude Code"),
             "project": folder_project(note.folder or "") or project or "",
             "decision": clip(" ".join(decision).lstrip("- "), 320),
             "items": [{"id": key, "kind": k, "text": t, "action": ACTIONS.get(k, "review")}

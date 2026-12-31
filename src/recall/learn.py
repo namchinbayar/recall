@@ -393,7 +393,10 @@ class Store:
     def save_note(self, session_id: str, title: str, text: str, when: datetime, platform: str | None,
                   agent: str | None = None) -> None:
         who = CODEX if agent == CODEX else "hermes"       # a Claude Code session's note is `recall sessions`'s
-        extra = {"session": {"id": session_id, "platform": platform, "assistant": who}, "created_at": when}
+        session = {"id": session_id, "platform": platform, "assistant": who}
+        if who == CODEX and platform:       # the folder it worked in, where open items look for it (openitems.read_notes)
+            session["cwd"] = platform
+        extra = {"session": session, "created_at": when}
         tags = [who if t == "hermes" else t for t in NOTE_TAGS]
         ingest.store(self.settings, f"session:{who}:{session_id}", title, text, tags, extra)
 
