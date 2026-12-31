@@ -77,6 +77,9 @@ def remember(
         # Reuse an identical manual save in the same scope before paying to embed it.
         existing = db.chunks(settings).find_one({"text": fact, "tags": labels}, {"source": 1})
         if existing and MEMORY_ID.fullmatch(existing["source"]):
+            # Saying the same fact again says it is still true (freshness.py).
+            db.chunks(settings).update_many({"source": existing["source"]},
+                                            {"$set": {"verified_at": datetime.now(timezone.utc)}})
             return existing["source"]
     source = f"memory:{uuid.uuid4().hex[:12]}"
     if vector is None:
@@ -141,7 +144,7 @@ def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: st
         match = {"tags": {"$all": [MEMORY_TAG, *also], "$nin": [rooms.TAG, "vault"]}}
     cur = (
         db.chunks(settings)
-        .find(match, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+        .find(match, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "verified_at": 1,
                       "replaces": 1, "learned.replaces": 1})
         .sort("created_at", -1)
         .limit(limit)
@@ -149,7 +152,7 @@ def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: st
     return list(cur)
 
 
-_ONE = {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "replaces": 1, "learned.replaces": 1, "retired": 1}
+_ONE = {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "verified_at": 1, "replaces": 1, "learned.replaces": 1, "retired": 1}
 
 
 def get(settings: Settings, source: str) -> dict | None:
@@ -217,6 +220,8 @@ _PROPERTY = re.compile(r"^(.{2,90}?)\s+(is|are|uses|prefers|runs|lives in|works 
 
 def review(rows: list[dict]) -> list[dict]:
     """Group repeats at read time. Keep individual ids available for corrections."""
+    from .. import freshness
+
     groups, properties = {}, {}
     for row in rows:
         tags = row.get("tags") or []
@@ -231,6 +236,7 @@ def review(rows: list[dict]) -> list[dict]:
         card = {"id": row["source"], "text": text, "project": project,
                 "date": row["created_at"].date().isoformat(), "confidence": confidence(tags),
                 "category": next((t[9:] for t in tags if t.startswith("category:")), None),
+                "stale": freshness.stale(tags, row.get("created_at"), row.get("verified_at")),
                 "copies": [], "review": []}
         groups[key] = card
         if match := _PROPERTY.match(" ".join(text.split()).rstrip(".")):

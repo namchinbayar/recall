@@ -28,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import accounts, categories, db, ingest, mcp_server, online, openitems, search
+from . import accounts, categories, db, freshness, ingest, mcp_server, online, openitems, search
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -54,7 +54,7 @@ HIDDEN = "vault"         # never returned by any route
 # What a member's sign-in (accounts.py) may call, each on the member's own database: memories,
 # notes and search. Events, the profile and open items describe the owner's machine and life.
 MEMBER_ROUTES = frozenset({
-    "/me", "/status", "/search", "/memories", "/memories/{id}", "/memories/{id}/category", "/categories", "/feedback", "/retired",
+    "/me", "/status", "/search", "/memories", "/memories/{id}", "/memories/{id}/category", "/memories/{id}/confirm", "/categories", "/feedback", "/retired",
     "/retired/{id}/restore", "/notes", "/sources", "/source",
 })
 
@@ -166,6 +166,10 @@ def memory_json(row: dict) -> dict:
         "tags": [t for t in tags if t != "memory"], "at": _when(row.get("created_at")),
         "category": categories.of(tags),
     }
+    if seen := row.get("verified_at"):
+        out["confirmed"] = _when(seen)
+    if not row.get("retired") and freshness.stale(tags, row.get("created_at"), row.get("verified_at")):
+        out["stale"] = True
     if old := memory.replaced(row):
         out["replaces"] = old
     if stamp := row.get("retired"):
@@ -196,7 +200,7 @@ def do_memories(limit: int, learned_only: bool, category: str | None = None) -> 
     if not learned_only:
         return {"memories": [memory_json(r) for r in memory.recent(settings, limit, category=category)]}
     rows = (db.chunks(settings)
-            .find({"tags": {"$all": ["memory", "learned", *([categories.tag(category)] if category else [])]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
+            .find({"tags": {"$all": ["memory", "learned", *([categories.tag(category)] if category else [])]}}, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1, "verified_at": 1,
                                                                  "replaces": 1, "learned.replaces": 1})
             .sort("created_at", -1).limit(limit))
     return {"memories": [memory_json(r) for r in rows]}
@@ -207,6 +211,15 @@ def do_feedback(source: str, helpful: bool, query: str | None, why: str | None, 
 
     score = feedback.record(mcp_server._settings(), source, helpful, query=query, why=why, by=by)
     return {"source": score.source, "value": round(score.value, 3), "judgements": score.n}
+
+
+def do_stale(limit: int) -> dict:
+    return {"memories": [memory_json(r) for r in freshness.waiting(mcp_server._settings(), limit)]}
+
+
+def do_confirm(source: str) -> dict:
+    at = freshness.verify(mcp_server._settings(), source)
+    return {"id": source, "confirmed": _when(at)}
 
 
 def do_remember(fact: str, tags: list[str], replaces: str | None = None, category: str | None = None) -> dict:
@@ -452,6 +465,8 @@ def register(server, verifier) -> None:
 
     @route("/memories", "GET", READ)
     async def memories(request: Request) -> dict:
+        if _flag(request, "stale"):
+            return await run(do_stale, _int(request, "limit", 30, 1, 200))
         return await run(do_memories, _int(request, "limit", 30, 1, 200), _flag(request, "learned"),
                          _category(request.query_params.get("category")))
 
@@ -472,6 +487,10 @@ def register(server, verifier) -> None:
     async def categorize(request: Request) -> dict:
         body = await _body(request)
         return await run(do_categorize, _memory_id(request), _category(body.get("category")))
+
+    @route("/memories/{id}/confirm", "POST", WRITE)
+    async def confirm(request: Request) -> dict:
+        return await run(do_confirm, _memory_id(request))
 
     @route("/feedback", "POST", WRITE, status=201)
     async def rate(request: Request) -> dict:

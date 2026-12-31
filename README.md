@@ -55,6 +55,19 @@ uv run recall categories --set memory:0123456789ab devices
 
 Assistants browse with `list_categories`, `list_memories(category=)` and `search(category=)`. The web app's Memories page has a row of categories, and each memory's category can be changed there.
 
+### Freshness
+
+A memory is true on the day it is stored, and nothing says so again unless someone does. Each memory keeps when it was last confirmed (`verified_at`): saving the same fact again confirms it, and so does `confirm_memory`, the web app's Still true button, or `recall stale --confirm`. A memory nobody confirmed for longer than its category allows is labeled stale in `search` and `list_memories`, so an assistant checks it before relying on it. Nothing is hidden or removed.
+
+Tools, devices and routines go stale after 180 days, projects after 120, everything else after a year, and identity never. `RECALL_STALE_DAYS` sets one number for all of them; 0 turns the labels off.
+
+```sh
+uv run recall stale                               # the stale memories, longest unconfirmed first
+uv run recall stale --confirm memory:0123456789ab # this one still holds
+```
+
+Assistants list them with `list_memories(stale=true)`; the web app's Memories page has a Stale view.
+
 ### Profile sections
 
 The profile `recall learn` keeps has five parts: identity, preferences, stack, projects and focus (what happened lately). Whoever asks can take only what it needs:

@@ -335,7 +335,7 @@ def in_room(fn: Callable[..., str], access: AccessToken, kwargs: dict, error: ty
 # own database. Nothing that reads the owner's machine or life (events, metrics, sessions, open
 # items, the profile, the vault) means anything there.
 MEMBER_TOOLS = frozenset({
-    "search", "remember", "forget", "feedback", "list_memories", "list_categories", "set_category",
+    "search", "remember", "forget", "feedback", "list_memories", "list_categories", "set_category", "confirm_memory",
     "list_sources", "save_note", "create_room", "list_rooms", *ROOM_SHARING, "setup_memory", "what_do_you_know", "memory_resource",
 })
 

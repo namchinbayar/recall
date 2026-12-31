@@ -41,6 +41,8 @@ on lately and what was left open. When they say they did something that is on th
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
 When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
+A memory marked stale went unconfirmed for a long time: check it with them before relying on it, \
+then call confirm_memory if it still holds or correct it with replaces. \
 When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
 source id, so later searches lean on it a little more or less. \
 Rooms (list_rooms) are shared pools apart from their own memory, some shared with other people's \
@@ -182,7 +184,8 @@ def search(
     what happened or was said recently. Time words in the query (yesterday, last week,
     3 days ago, in October, since 2026-11-20) limit results to that window, and a query that is only
     a time ("what did I do yesterday") lists that window newest first; since/until set
-    the window exactly."""
+    the window exactly. A memory marked stale was not confirmed for a long time: treat it as a
+    lead to check, not as a fact."""
     if name := _project(project, room):
         if tags:
             raise ToolError("choose a project or tags. Project search matches project-tagged memories only")
@@ -439,12 +442,34 @@ def list_memories(
     room: Annotated[str | None, Field(description=ROOM_HELP)] = None,
     project: Project = None,
     category: Annotated[CategoryName | None, Field(description="Only memories in this category.")] = None,
+    stale: Annotated[bool, Field(description=(
+        "Only memories nobody confirmed for too long, the longest unconfirmed first."))] = False,
 ) -> str:
     """Recent memories grouped by exact text with confidence, category and possible conflicts. Check both
-    before correcting. list_categories shows how many each category holds."""
+    before correcting. list_categories shows how many each category holds. One marked stale went
+    unconfirmed for longer than its category allows: ask the user, then confirm_memory if it still
+    holds or remember(..., replaces=) if it changed. stale=true lists only those."""
+    if stale and (room or project or category):
+        raise ToolError("stale lists all of the user's own stale memories; leave room, project and category out")
     name = _project(project, room)
     return _run("list_memories", {"limit": limit, "room": room, "tag": f"project:{name}" if name else None,
-                                  "category": category})
+                                  "category": category, "stale": stale})
+
+
+@tool(WRITE_SCOPE, title="Confirm a memory still holds", annotations=ADD)
+def confirm_memory(
+    source: Annotated[str, Field(description="Memory id, memory:xxxxxxxxxxxx.")],
+) -> str:
+    """Say a stored memory is still true today, so it stops being labeled stale. Only when the user
+    said so or it was just checked against the real thing; a memory that changed is corrected with
+    remember(..., replaces=) instead."""
+    from . import freshness
+
+    try:
+        at = freshness.verify(_settings(), source)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"{source} confirmed {at:%Y-%m-%d}"
 
 
 @tool(READ_SCOPE, title="List categories", annotations=READ)

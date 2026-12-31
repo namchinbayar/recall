@@ -45,6 +45,11 @@ class Collection:
     def insert_many(self, docs):
         self.docs.extend(dict(d) for d in docs)
 
+    def update_many(self, query, change):
+        for d in self.docs:
+            if self._match(d, query):
+                d.update(change["$set"])
+
     def delete_many(self, query):
         keep = [d for d in self.docs if not self._match(d, query)]
         n, self.docs = len(self.docs) - len(keep), keep

@@ -513,6 +513,28 @@ def categories_cmd(
         raise SystemExit(str(exc)) from None
 
 
+@app.command(name="stale")
+def stale_cmd(
+    confirm: Annotated[str | None, typer.Option("--confirm", help="Say this one still holds: memory:xxxxxxxxxxxx.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="How many to list (0: all).")] = 20,
+) -> None:
+    """Memories nobody confirmed for longer than their category allows, the longest unconfirmed first."""
+    from . import categories, freshness
+
+    settings = config.load()
+    try:
+        if confirm:
+            typer.echo(f"{confirm} confirmed {freshness.verify(settings, confirm).astimezone():%Y-%m-%d}")
+            return
+        rows = freshness.waiting(settings, limit)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    for r in rows:
+        at = freshness.checked(r.get("created_at"), r.get("verified_at"))
+        typer.echo(f"{r['source']}  {at.astimezone():%Y-%m-%d}  [{categories.of(r.get('tags') or []) or categories.NONE}]  {r['text']}")
+    typer.echo(f"{len(rows)} stale; `recall stale --confirm <id>` says one still holds" if rows else "nothing is stale")
+
+
 @app.command(name="catch-up")
 def catch_up_cmd(
     days: Annotated[int, typer.Option("--days", "-d", help="How far back to look.")] = 7,

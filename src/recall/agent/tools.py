@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pymongo.errors import OperationFailure
 from voyageai.error import RateLimitError
 
-from .. import categories, ingest, rooms, search
+from .. import categories, freshness, ingest, rooms, search
 from ..config import Settings, personal
 from ..metrics import store as mstore
 from . import memory
@@ -191,7 +191,9 @@ def _fmt_hits(hits: list[search.Hit], query: str = "", max_chars: int | None = N
         tags = f" [{', '.join(h.tags)}]" if h.tags else ""
         body = excerpt(h.text, query, max_chars) if max_chars else h.text
         day = f"  {h.created_at.astimezone():%Y-%m-%d}" if h.created_at else ""
-        out.append(f"### {h.title}{tags}  (score {h.score:.3f}){day}\nsource: {h.source} #{h.chunk_index}\n{body}")
+        old = freshness.label(h.tags, h.created_at, h.verified_at)
+        out.append(f"### {h.title}{tags}  (score {h.score:.3f}){day}\nsource: {h.source} #{h.chunk_index}\n"
+                   + (f"({old})\n" if old else "") + body)
     return head + "\n\n".join(out)
 
 
@@ -199,6 +201,8 @@ def _review_label(card: dict | None) -> str:
     if not card:
         return ""
     info = [card["confidence"]]
+    if card.get("stale"):
+        info.append("stale")
     if card.get("category"):
         info.append(card["category"])
     if card["project"]:
@@ -249,6 +253,13 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
 
         if name == "list_memories":
             room = rooms.require(settings, args["room"]) if args.get("room") else None
+            if args.get("stale"):
+                rows = freshness.waiting(settings, int(args.get("limit") or 20))
+                if not rows:
+                    return "nothing is stale: every memory was stored or confirmed recently enough", False
+                return "\n".join(
+                    f"{r['source']}  last confirmed {freshness.checked(r.get('created_at'), r.get('verified_at')):%Y-%m-%d}"
+                    f" [{categories.of(r.get('tags') or []) or categories.NONE}]  {r['text']}" for r in rows), False
             rows = memory.recent(settings, int(args.get("limit") or 20), room=room, tag=args.get("tag"),
                                  category=args.get("category") or None)
             if not rows:
