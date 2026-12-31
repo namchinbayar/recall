@@ -36,6 +36,7 @@
 	--blue: #6db3ff;
 	--violet: #a88cf5;
 	--danger: #ff8f8f;
+	--ok: #7fd39a;
 	--gap: 14px;
 	--sans: "Google Sans Flex", "Google Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	--serif: "Young Serif", Georgia, serif;
@@ -137,7 +138,7 @@ main:focus { outline: none; }
 
 .signed-out .tabs, .signed-out .top-end { display: none; }
 /* An account the owner added has no timeline or open items: those are the owner's. */
-.member .tabs a:is([data-tab="timeline"], [data-tab="open"]) { display: none; }
+.member .tabs a:is([data-tab="timeline"], [data-tab="open"], [data-tab="stack"]) { display: none; }
 
 @media (min-width: 760px) {
 	.wordmark { padding-inline: 24px 20px; border-inline-end: 1px solid var(--line); }
@@ -379,6 +380,30 @@ a.meta { align-self: flex-start; display: inline-flex; align-items: center; min-
 .open-row p { font-size: 0.9375rem; color: var(--text); overflow-wrap: anywhere; }
 .open-row p.small { font-size: 0.8125rem; color: var(--muted); }
 .open-row.closed p:first-child { color: var(--muted); text-decoration: line-through; }
+/* Ninety days can be two thousand rows: those far below are laid out when they come near. */
+.open-notes > .open-note:nth-child(n + 6) { content-visibility: auto; contain-intrinsic-size: auto none auto 160px; }
+.open-find { display: flex; flex-wrap: wrap; gap: 8px; }
+.open-find :is(input, select) {
+	min-block-size: 44px; min-inline-size: 0; padding: 0 12px;
+	border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); font-size: 1rem;
+}
+.open-find input { flex: 1 1 14rem; }
+.open-find select { flex: 0 1 auto; max-inline-size: 100%; color-scheme: dark; }
+.open-find input::placeholder { color: var(--muted); }
+.open-find :is(input, select):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
+.open-pick { display: none; min-inline-size: 44px; }
+.selecting .open-pick { display: inline-flex; }
+.selecting .open-row { grid-template-columns: auto minmax(0, 1fr); gap: 0; }
+.selecting .open-row > .button { display: none; }
+.open-bar-slot { position: sticky; inset-block-end: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 8px); z-index: 2; }
+.open-bar-slot:empty { display: none; }
+@media (min-width: 760px) { .open-bar-slot { inset-block-end: 12px; } }
+.open-bar {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 12px;
+	border: 1px solid var(--text); background: var(--bg); font-size: 0.875rem; font-variant-numeric: tabular-nums;
+}
+.open-bar-end { display: flex; gap: 8px; margin-inline-start: auto; }
+.open-bar .button:disabled { opacity: 0.45; cursor: not-allowed; }
 .open-foot + .open-foot { margin-block-start: -6px; }
 .open-foot a { color: var(--blue); }
 
@@ -391,6 +416,12 @@ a.meta { align-self: flex-start; display: inline-flex; align-items: center; min-
 }
 .list > .row:first-child { border-block-start: 0; padding-block-start: 2px; }
 @media (hover: hover) { a.row:hover .row-title, .hit-link:hover .row-title { color: var(--gold-strong); } }
+.suggest-all {
+	width: 100%; text-align: start; font: inherit; color: var(--gold); cursor: pointer;
+	background: none; border: 0; border-radius: 0; padding-inline: 0;
+}
+.suggest-all:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (hover: hover) { .suggest-all:hover .row-title { color: var(--gold-strong); } }
 .hit-link { display: flex; flex-direction: column; gap: 4px; color: inherit; text-decoration: none; }
 .row-meta { display: flex; justify-content: space-between; gap: 12px; }
 .row-title { font: 400 1.0625rem/1.3 var(--serif); }
@@ -490,6 +521,9 @@ dialog[open]::backdrop { background: rgb(4 6 10 / 0.7); }
 @media (hover: hover) { .toast-close:hover { color: var(--text); background: var(--surface); } }
 :root { --toast-foot: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 16px); }
 @media (min-width: 760px) { :root { --toast-foot: 28px; } }
+/* Above the bar of the Open page, so a message never covers its buttons. */
+:root:has(.open-bar) { --toast-foot: calc(var(--tabs) + env(safe-area-inset-bottom, 0px) + 132px); }
+@media (min-width: 760px) { :root:has(.open-bar) { --toast-foot: 84px; } }
 /* A message fades in when it is put on the page, and out when app.js marks it as closing. */
 .toast { transition: opacity 0.2s; }
 .toast[data-closing] { opacity: 0; }
@@ -509,3 +543,60 @@ dialog[open]::backdrop { background: rgb(4 6 10 / 0.7); }
 @media (prefers-reduced-motion: reduce) {
 	::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* ----- stack: what this machine uses now -------------------------------------------------- */
+
+.stack-list, .stack-history { list-style: none; margin: 0; padding: 0; }
+.stack-list { display: flex; flex-direction: column; }
+.stack-row + .stack-row { border-block-start: 1px solid var(--line); }
+.stack-row a {
+	display: flex; align-items: flex-start; gap: 12px; padding-block: 12px;
+	color: inherit; text-decoration: none;
+}
+@media (hover: hover) { .stack-row a:hover .stack-value { color: var(--blue); } }
+.stack-main { display: flex; flex-direction: column; gap: 3px; min-inline-size: 0; }
+.stack-value { font: 400 1.0625rem/1.3 var(--serif); overflow-wrap: anywhere; }
+.dot {
+	display: inline-block; flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%;
+	margin-block-start: 0.45em; background: transparent; border: 1px solid var(--line-strong);
+}
+.dot-ok { background: var(--ok); border-color: var(--ok); }
+.dot-bad { background: var(--danger); border-color: var(--danger); }
+.dot-wait { border-color: var(--muted); border-style: dashed; }
+.small .dot { margin-block-start: 0; vertical-align: 0.05em; }
+.stack-now { font: 400 1.75rem/1.2 var(--serif); overflow-wrap: anywhere; }
+.stack-heading { font: 500 0.8125rem/1 var(--mono); color: var(--muted); margin-block-start: 8px; }
+.stack-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.stack-form .field { flex: 1 1 12rem; }
+.stack-check .field:first-child { flex-basis: 100%; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font: 400 0.75rem/1 var(--mono); color: var(--muted); }
+.field :is(input, textarea) {
+	inline-size: 100%; min-block-size: 44px; padding: 10px 12px;
+	border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); font-size: 1rem;
+}
+.field textarea { field-sizing: content; min-block-size: 2lh; resize: none; font: 400 0.875rem/1.5 var(--mono); }
+.field :is(input, textarea):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
+.field :is(input, textarea)::placeholder { color: var(--muted); }
+.stack-add { display: flex; flex-direction: column; gap: 10px; border-block-start: 1px solid var(--line); padding-block-start: 12px; }
+.stack-add[open] { gap: 12px; }
+.stack-add summary { cursor: pointer; color: var(--blue); font-size: 0.875rem; min-block-size: 32px; display: flex; align-items: center; }
+.stack-history { display: flex; flex-direction: column; gap: 0; padding-inline-start: 0; border-inline-start: 1px solid var(--line-strong); margin-inline-start: 4px; }
+.stack-history li { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 10px 16px; position: relative; }
+.stack-history li::before {
+	content: ""; position: absolute; inset-inline-start: -4.5px; inset-block-start: 0.85em;
+	inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--bg); border: 1px solid var(--line-strong);
+}
+.stack-history li.now::before { background: var(--blue); border-color: var(--blue); }
+.stack-history li:not(.now) .stack-value { color: var(--muted); }
+.stack-output { font: 400 0.8125rem/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); padding: 10px 12px; border: 1px solid var(--line); background: var(--bg); }
+.stack-add > :not(summary) { margin-block-start: 10px; }
+.stack-cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); align-items: start; }
+.stack-card .stack-row a { padding-block: 9px; }
+
+.dot-attention { border-color: var(--gold); background: var(--gold); }
+.stack-history button, .stack-inbox, .conflict-edit button { align-self: flex-start; }
+.stack-history button { margin-top: 6px; }
+.conflict, .conflict-edit { display: flex; flex-direction: column; gap: 10px; }
+.conflict .stack-value { white-space: pre-wrap; }
+.conflict-edit textarea { width: 100%; resize: vertical; }

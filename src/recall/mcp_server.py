@@ -40,6 +40,8 @@ When a stored memory turns out to be wrong or out of date, call remember with th
 and the old memory's id in replaces; use forget only for something that should not be kept at all. \
 When a search hit clearly helped answer, or was wrong or out of date, call feedback with its \
 source id, so later searches lean on it a little more or less. \
+stack lists what they use now for each job (password manager, terminal, browser, mail app...) \
+and is right where a note disagrees; when one of those changes, record it with set_stack. \
 Rooms (list_rooms) are shared pools apart from their own memory, some shared with other people's \
 recall: pass room= to search, remember and list_memories only when they or your instructions \
 name a room. \
@@ -306,6 +308,44 @@ def reopen_open_item(item: Annotated[str, Field(description="The id of a closed 
     return f"{item} is open again" if openitems.Store(_settings()).reopen(item) else f"{item} was not closed"
 
 
+@tool(READ_SCOPE, title="What this machine uses now", annotations=READ)
+def stack() -> str:
+    """The stack: what the user uses now for each job (password manager, terminal, browser, mail app
+    ...), what each value replaced, and whether the machine's last check agreed. It is the source of
+    truth: when a note or memory says otherwise, the stack is right."""
+    from . import stack as stack_mod
+
+    found = stack_mod.items(_settings())
+    if not found:
+        return "the stack is empty"
+    lines = []
+    for it in found:
+        state = {"none": "", "ok": " [the machine agrees]", "bad": " [the machine disagrees]",
+                 "approval": " [needs local approval]", "waiting": " [not checked yet]",
+                 "stale": " [check overdue]"}[it.status()]
+        if it.result and it.result.get("at") and it.status() != "approval":
+            state += f" (checked {it.result['at']:%Y-%m-%d %H:%M} UTC)"
+        lines.append(f"- {it.job}: {it.value}" + (f" (was {', '.join(it.was)})" if it.was else "") + state)
+    return "\n".join(lines)
+
+
+@tool(WRITE_SCOPE, title="Change what this machine uses", annotations=ADD)
+def set_stack(
+    job: Annotated[str, Field(description="What the value is for, as listed by stack, e.g. 'terminal'. A new name adds a job.")],
+    value: Annotated[str, Field(description="What is used for it now, e.g. 'Ghostty'.")],
+) -> str:
+    """Record that the user now uses value for job, after they switched (or you switched it for them).
+    The old value is kept in the job's history, and recall then looks for notes that still name
+    it. Call it whenever a default app, service or tool changes, so every assistant learns it."""
+    from . import stack as stack_mod
+
+    try:
+        it = stack_mod.set_value(_settings(), job, value, "assistant")
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"{it.job}: {it.value}" + (f" (was {', '.join(it.was)})" if it.was else "")
+
+
 @tool(WRITE_SCOPE, title="Remember a fact", annotations=ADD, meta=WIDGET_CALL)
 def remember(
     fact: Annotated[str, Field(description=config.personal("One standalone sentence, e.g. '{Owner} runs niri on CachyOS.'"))],
@@ -342,7 +382,7 @@ def feedback(
     source: Annotated[str, Field(description="The source id a search hit showed, e.g. memory:0123456789ab or a URL.")],
     helpful: Annotated[bool, Field(description="true if it helped answer; false if it was wrong, out of date or misleading.")],
     query: Annotated[str | None, Field(description="The search it came up for.")] = None,
-    why: Annotated[str | None, Field(description="A few words on why, e.g. 'he moved in October'.")] = None,
+    why: Annotated[str | None, Field(description="A few words on why, e.g. 'they moved in October'.")] = None,
 ) -> str:
     """Say whether a search hit helped. Later searches rank that source a little higher or lower;
     relevance still decides. Use it when a hit clearly helped or clearly misled, not for every hit.

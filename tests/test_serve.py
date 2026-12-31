@@ -81,8 +81,6 @@ def test_context_gives_a_conversation_each_item_once():
     assert first["ids"] == ["x:Session: syncd stopped#0", "x:Sam runs niri on CachyOS#0"]
     again = serve.context(None, {"query": "why did syncd stop?", "min_score": 0.1, "limit": 2, "seen": first["ids"]}, find)
     assert again["ids"] == ["x:Hermes MEMORY.md#0", "x:Unrelated README#0"]        # the next ones, not the same two
-    _, kw = find.calls[-1]
-    assert kw["limit"] == 6                                                         # asks for more, to have some left
     everything = first["ids"] + again["ids"]
     assert serve.context(None, {"query": "why did syncd stop?", "min_score": 0.1, "seen": everything}, find)["count"] == 0
 
@@ -99,9 +97,17 @@ def test_context_leaves_out_sources_the_caller_already_has_at_hand():
     assert serve.context(None, {**request, "exclude_sources": []}, files)["count"] == 3
     assert serve.context(None, {**request, "exclude_sources": "file:"}, files)["count"] == 3              # not a list: ignored
     assert serve.context(None, {**request, "exclude_sources": ["", 7, None]}, files)["count"] == 3
-    find.calls.clear()
-    serve.context(None, {"query": "x", "exclude_sources": ["file:/srv/"]}, find)
-    assert find.calls[-1][1]["limit"] == 12                                                              # asks for more, to have some left
+
+
+def test_context_can_use_a_later_chunk_after_the_top_chunks_were_seen():
+    chunks = [Hit("notes", "Notes", i, f"Excerpt {i}", .95 - .01 * i, []) for i in range(9)]
+
+    def ranked(settings, query, **kw):
+        assert kw["pool"] == serve.POOL
+        return serve.search.per_source(chunks, kw["cap"])[:kw["limit"]]
+
+    req = {"query": "which excerpt is relevant here?", "limit": 1, "seen": [serve.hit_id(h) for h in chunks[:8]]}
+    assert serve.context(None, req, ranked)["ids"] == ["notes#8"]
 
 
 def test_context_reads_a_short_follow_up_with_the_message_before_it():
@@ -146,6 +152,11 @@ def test_context_gives_each_subject_of_a_message_its_best_hit():
     assert out["scores"] == [0.95, 0.85, 0.6]                # best first; a chunk once, with its best score
     assert "backup note" in out["text"] and "weak" not in out["text"]        # the second subject keeps a place; the bar still holds
 
+    by_query["the backup"].insert(0, hit("previous backup note", "already shown", 0.93))
+    again = serve.context(None, {"query": "the chime is back and the backup did not run", "limit": 2,
+                                 "seen": ["x:previous backup note#0"]}, each, searches=lambda *a: list(by_query))
+    assert again["ids"] == ["x:chime note#0", "x:backup note#0"]
+
     asked.clear()
     quiet = serve.context(None, {"query": "rename that variable"}, each, searches=lambda *a: [])
     assert quiet["count"] == 0 and quiet["queries"] == [] and asked == []    # nothing to search for: nothing is searched
@@ -176,11 +187,16 @@ def test_serve_listens_on_a_plain_socket_too(server):
     assert plain.name == "recall-plain.sock" and plain.stat().st_mode & 0o777 == 0o600
 
 
-def test_context_says_which_memories_were_learned():
-    facts = lambda *a, **kw: [hit("Sam's terminal is WezTerm", "Sam's terminal is WezTerm.", 0.9, ["hermes", "learned", "memory"], day=12),
-                              hit("Sam runs niri", "Sam runs niri.", 0.8, ["memory"], day=10)]
-    text = serve.context(None, {"query": "which terminal"}, facts)["text"]
-    assert text == "- learned from a chat, 2026-11-12: Sam's terminal is WezTerm.\n- memory, 2026-11-10: Sam runs niri."
+def test_context_names_learned_and_explicit_memories_with_their_correctable_ids():
+    learned = hit("Terminal", "Sam's terminal is WezTerm.", 0.9, ["hermes", "learned", "memory"], day=12)
+    saved = hit("Desktop", "Sam runs niri.", 0.8, ["memory"], day=10)
+    learned.source, saved.source = "memory:0123456789ab", "memory:abcdef012345"
+    result = serve.context(None, {"query": "which terminal"}, lambda *a, **kw: [learned, saved])
+    assert result["text"].splitlines() == [
+        "- learned from a chat, 2026-11-12 [memory:0123456789ab]: Sam's terminal is WezTerm.",
+        "- memory, 2026-11-10 [memory:abcdef012345]: Sam runs niri.",
+    ]
+    assert result["ids"] == [f"{learned.source}#0", f"{saved.source}#0"]
 
 
 def test_turn_keeps_a_whole_exchange_but_not_one_with_a_secret():

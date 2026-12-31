@@ -194,21 +194,19 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
         return empty
 
     def run(q: str) -> list[search.Hit]:
-        return (find or search.search)(
-            settings, q, limit=limit * 2 + min(len(seen), limit) + (limit if away else 0),
-            include_events=bool(req.get("include_events")),
-            pool=POOL, exclude_tags=sorted(skip), cap=2,
+        # Search has already ranked the pool. Apply conversation exclusions before
+        # choosing each query's best hit or spending either excerpt slot for a source.
+        ranked = (find or search.search)(
+            settings, q, limit=POOL, pool=POOL, include_events=bool(req.get("include_events")),
+            exclude_tags=sorted(skip), cap=None,
         )
+        return [h for h in ranked if h.score >= min_score and skip.isdisjoint(h.tags)
+                and not (session and h.session == session)
+                and hit_id(h) not in seen and not h.source.startswith(away)]
 
     keep, per_source = [], {}
     for h, q in _find_each(run, asked):     # best first; at most two excerpts from one source
-        if h.score < min_score or skip & set(h.tags) or per_source.get(h.source, 0) >= 2:
-            continue
-        if session and h.session == session:    # the asking conversation's own earlier turns
-            continue
-        if hit_id(h) in seen:                   # already in front of this conversation
-            continue
-        if away and h.source.startswith(away):  # material the caller has at hand
+        if per_source.get(h.source, 0) >= 2:
             continue
         per_source[h.source] = per_source.get(h.source, 0) + 1
         keep.append((h, q))
@@ -227,7 +225,8 @@ def context(settings: Settings, req: dict, find: Callable[..., list[search.Hit]]
             label = h.title
         when = f", {day}" if day and day not in label else ""
         clip = ' '.join(excerpt(text, q, max_chars).split())
-        lines.append(f"- {label}{when}: {clip}")
+        memory_id = f" [{h.source}]" if "memory" in h.tags and h.source.startswith("memory:") else ""
+        lines.append(f"- {label}{when}{memory_id}: {clip}")
         items.append({"label": label, "date": day or None, "source": h.source, "text": clip, "score": round(h.score, 3)})
     return {"ok": True, "count": len(keep), "text": "\n".join(lines), "scores": [round(h.score, 3) for h, _ in keep],
             "ids": [hit_id(h) for h, _ in keep], "items": items, "queries": asked}
@@ -247,21 +246,13 @@ def turn(settings: Settings, req: dict, record: Callable[[dict], str] | None = N
     return {"ok": True, "kept": (record or learn.Store(settings).record_turn)(doc)}
 
 
-_profile_cache: dict = {"at": 0.0, "value": None}
-
-
 def profile(settings: Settings, load: Callable[[Settings], dict | None] | None = None) -> dict:
-    """The standing profile, read from the database at most once a minute."""
+    """Read the current stack on each request, including changes from other devices."""
     from . import learn
 
-    now = time.monotonic()
-    if load is not None or now - _profile_cache["at"] > 60:
-        doc = (load or learn.profile)(settings)
-        value = {"text": doc["text"], "written": doc["written"].isoformat()} if doc else {"text": ""}
-        if load is not None:
-            return {"ok": True, **value}
-        _profile_cache.update(at=now, value=value)
-    return {"ok": True, **_profile_cache["value"]}
+    doc = (load or learn.profile)(settings)
+    value = {"text": doc["text"], "written": doc["written"].isoformat()} if doc else {"text": ""}
+    return {"ok": True, **value}
 
 
 def status(settings: Settings) -> dict:

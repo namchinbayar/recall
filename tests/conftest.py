@@ -8,6 +8,7 @@ _env = tempfile.NamedTemporaryFile(prefix="recall-test-env-", suffix=".env", del
 _env.close()
 os.environ["RECALL_ENV"] = _env.name        # config stops at the first env file it finds
 os.environ.pop("RECALL_OWNER", None)
+os.environ["RECALL_CURRENT_FILE"] = os.path.join(tempfile.gettempdir(), "recall-test-no-current.toml")  # never this machine's
 
 import pytest  # noqa: E402
 

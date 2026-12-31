@@ -50,6 +50,7 @@ def calls(monkeypatch):
         monkeypatch.setattr(api, name, call)
 
     fake("do_search", lambda q, *rest: {"query": q, "hits": []})
+    fake("do_suggest", lambda q, *rest: {"query": q, "hits": []})
     fake("do_memories", {"memories": []})
     fake("do_remember", {"id": MEMORY})
     fake("do_feedback", lambda source, helpful, *rest: {"source": source, "value": 0.2, "judgements": 1})
@@ -67,17 +68,21 @@ def calls(monkeypatch):
     fake("do_open_done", lambda item, how, why: {"closed": {"id": item, "text": "x"}})
     fake("do_open_reopen", {"reopened": True})
     fake("do_open_closed", {"closed": []})
+    fake("do_open_close_many", lambda ids, how, why: {"closed": ids, "already": [], "missing": []})
+    fake("do_open_reopen_many", lambda ids: {"reopened": len(ids)})
     return seen
 
 
 EVERY_ROUTE = [
+    ("GET", "/api/v1/stack"), ("POST", "/api/v1/stack"), ("DELETE", "/api/v1/stack/terminal"),
+    ("GET", "/api/v1/stack/conflicts"), ("POST", "/api/v1/stack/conflicts"),
     ("GET", "/api/v1/me"), ("GET", "/api/v1/status"), ("GET", "/api/v1/search?q=x"), ("POST", "/api/v1/search"),
-    ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
+    ("POST", "/api/v1/suggest"), ("GET", "/api/v1/memories"), ("POST", "/api/v1/memories"), ("DELETE", f"/api/v1/memories/{MEMORY}"),
     ("GET", "/api/v1/retired"), ("POST", f"/api/v1/retired/{MEMORY}/restore"), ("POST", "/api/v1/notes"),
     ("GET", "/api/v1/sources"), ("GET", "/api/v1/source?id=note:abc"), ("GET", "/api/v1/events"),
     ("GET", "/api/v1/events/counts"), ("GET", "/api/v1/profile"),
     ("GET", "/api/v1/open"), ("GET", "/api/v1/open/closed"), ("POST", f"/api/v1/open/{OPEN}/done"),
-    ("POST", f"/api/v1/open/{OPEN}/reopen"), ("POST", "/api/v1/feedback"),
+    ("POST", f"/api/v1/open/{OPEN}/reopen"), ("POST", "/api/v1/open/close"), ("POST", "/api/v1/open/reopen"), ("POST", "/api/v1/feedback"),
 ]
 
 
@@ -120,6 +125,7 @@ def test_a_wrong_scheme_or_an_empty_token_is_refused(http, calls):
 @pytest.mark.parametrize("method, path, scope", [
     ("GET", "/api/v1/search?q=x", "recall:write recall:forget"),          # reading needs recall:read
     ("POST", "/api/v1/search", "recall:write recall:forget"),
+    ("POST", "/api/v1/suggest", "recall:write recall:forget"),
     ("POST", "/api/v1/memories", "recall:read recall:forget"),            # saving needs recall:write
     ("POST", "/api/v1/notes", "recall:read"),
     ("POST", f"/api/v1/retired/{MEMORY}/restore", "recall:read"),
@@ -127,6 +133,8 @@ def test_a_wrong_scheme_or_an_empty_token_is_refused(http, calls):
     ("GET", "/api/v1/open", "recall:write"),
     ("POST", f"/api/v1/open/{OPEN}/done", "recall:read"),                 # closing an item is a write
     ("POST", f"/api/v1/open/{OPEN}/reopen", "recall:read"),
+    ("POST", "/api/v1/open/close", "recall:read"),
+    ("POST", "/api/v1/open/reopen", "recall:read"),
 ])
 def test_each_route_needs_its_own_permission(http, calls, method, path, scope):
     resp = http.request(method, path, headers=bearer(scope=scope), json={"fact": "x", "text": "x"} if method == "POST" else None)
@@ -149,6 +157,21 @@ def test_search_takes_the_question_in_the_body_too(http, calls):
 ])
 def test_search_in_the_body_refuses_what_it_cannot_use(http, calls, body, status):
     assert http.post("/api/v1/search", json=body, headers=bearer()).status_code == status
+    assert calls == []
+
+
+def test_suggest_takes_the_typed_words_in_the_body(http, calls):
+    resp = http.post("/api/v1/suggest", json={"q": "  tails   pol", "limit": 99, "events": True}, headers=bearer())
+    assert resp.status_code == 200 and resp.json() == {"query": "tails pol", "hits": []}
+    assert http.post("/api/v1/suggest", json={"q": "ta"}, headers=bearer()).status_code == 200
+    assert calls == [("do_suggest", "tails pol", 20, True), ("do_suggest", "ta", 8, False)]
+
+
+@pytest.mark.parametrize("body, status", [
+    ({}, 400), ({"q": "   "}, 400), ({"q": "x" * 1001}, 413), ({"q": "x", "limit": "many"}, 400), ({"q": "x", "limit": True}, 400),
+])
+def test_suggest_refuses_what_it_cannot_use(http, calls, body, status):
+    assert http.post("/api/v1/suggest", json=body, headers=bearer()).status_code == status
     assert calls == []
 
 
@@ -352,6 +375,28 @@ def test_closing_an_item_no_note_lists_is_a_404(http, monkeypatch):
     assert resp.status_code == 404 and OPEN in resp.json()["error"]
 
 
+def test_many_open_items_close_and_reopen_in_one_request(http, calls):
+    other = "open:ba9876543210"
+    body = {"ids": [OPEN, other], "how": "dropped", "why": "stale"}
+    assert http.post("/api/v1/open/close", headers=bearer(), json=body).json() == {"closed": [OPEN, other], "already": [], "missing": []}
+    assert http.post("/api/v1/open/reopen", headers=bearer(), json={"ids": [OPEN]}).json() == {"reopened": 1}
+    assert calls == [("do_open_close_many", [OPEN, other], "dropped", "stale"), ("do_open_reopen_many", [OPEN])]
+    calls.clear()
+    for path in ("/api/v1/open/close", "/api/v1/open/reopen"):
+        for bad in ({}, {"ids": []}, {"ids": OPEN}, {"ids": [OPEN, MEMORY]}, {"ids": [OPEN, 7]}):
+            assert http.post(path, headers=bearer(), json=bad).status_code == 400
+        assert http.post(path, headers=bearer(), json={"ids": [OPEN] * 2001}).status_code == 413
+    assert http.post("/api/v1/open/close", headers=bearer(), json={"ids": [OPEN], "how": "finished"}).status_code == 400
+    assert calls == []
+
+
+def test_a_sessions_project_is_its_checkout_and_never_the_home_or_a_scratch_folder():
+    for folder, project in (("~/Projects/recall", "recall"), ("~/Projects/wisp/.claude/worktrees/epic-pike", "wisp"), ("~", None), (None, None),
+                            ("/home/ada", None), ("/home/ada/", None), ("/home/ada/Projects/recall", "recall"),
+                            ("~/.config/x/scratch-workspaces/a/scratch-2026-12-10-4828b2", None)):
+        assert api._project(folder) == project
+
+
 def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
     from recall import serve
 
@@ -367,7 +412,7 @@ def test_open_items_come_back_as_ids_with_their_text(monkeypatch):
     assert api.do_open(30)["hidden"] == 3 and asked[1]["all"] is False   # by default they are left out and counted
     assert asked[0]["limit"] == serve.OPEN_LIMIT[1] >= 1000   # and every session of the window, not the first hundred
     assert out["notes"][0] == {"source": "session:a", "title": "Older work", "at": "2026-11-08T12:00:00+00:00", "folder": "~/x",
-                               "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},
+                               "project": "x", "kind": "claude", "items": [{"id": "open:ba9876543210", "text": "Sign in.", "kind": "step"},
                                                            {"id": OPEN, "text": "Nothing is pushed.", "kind": "check"}]}
 
 
@@ -383,3 +428,48 @@ def test_feedback_is_kept_with_who_gave_it(http, calls):
 def test_feedback_needs_a_source_and_a_yes_or_no(http, calls, body):
     assert http.post("/api/v1/feedback", json=body, headers=bearer()).status_code == 400
     assert calls == []
+
+
+def test_removing_a_job_that_is_gone_says_so_and_a_changed_one_conflicts(http, monkeypatch):
+    from recall import db, stack
+    from test_stack import Fake
+
+    col = Fake()
+    monkeypatch.setattr(db, "stack", lambda _: col)
+    monkeypatch.setattr(api.mcp_server, "_settings", lambda: None)
+    item, path = stack.set_value(None, "terminal", "Ghostty", "app"), "/api/v1/stack/terminal"
+    remove = lambda where, revision: http.delete(f"{where}?revision={revision}", headers=bearer(scope="recall:read recall:write"))
+    assert remove(path, "old").status_code == 409
+    assert remove(path, item.revision).status_code == 200
+    again = remove(path, item.revision)
+    assert again.status_code == 404 and "no such job" in again.json()["error"]
+    assert remove("/api/v1/stack/never-there", "x").status_code == 404
+
+
+def test_stack_rejects_unversioned_edits_and_old_deletes(http, monkeypatch):
+    from recall import db, stack
+    from test_stack import Fake
+
+    col = Fake()
+    monkeypatch.setattr(db, "stack", lambda _: col)
+    monkeypatch.setattr(api.mcp_server, "_settings", lambda: None)
+    path = "/api/v1/stack"
+    body = {"job": "terminal", "value": "Rio"}
+    added = http.post(path, json=body, headers=bearer()).json()["item"]
+    assert http.get(path, headers=bearer()).json()["items"] == [added]
+    body["value"] = "Ghostty"
+    assert http.post(path, json=body, headers=bearer()).status_code == 409
+    body["revision"] = added["revision"]
+    updated = http.post(path, json=body, headers=bearer()).json()["item"]
+    assert updated["was"] == ["Rio"]
+    assert http.post(path, json=dict(body, group="desktop"), headers=bearer()).status_code == 409
+    delete = path + "/terminal?revision="
+    assert http.delete(delete + added["revision"], headers=bearer()).status_code == 409
+    assert stack.get(None, "terminal").value == "Ghostty"
+    assert http.delete(delete + updated["revision"], headers=bearer()).status_code == 200
+
+
+def test_conflict_history_requires_forget(http):
+    r = http.post("/api/v1/stack/conflicts", headers=bearer(scope="recall:read recall:write"),
+                  json={"action": "historical", "id": "1"})
+    assert r.status_code == 403

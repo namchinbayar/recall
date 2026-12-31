@@ -3,13 +3,22 @@
 A page whose text is drawn by its scripts reads as almost nothing when fetched plainly. When
 CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_BROWSER_TOKEN are set, such a page is loaded once more in a
 real browser (Cloudflare Browser Run, its /markdown quick action) and that text is kept. Only
-the page's address is sent there. Unset, or when the browser fails, the plain read stands."""
+the page's address is sent there. Unset, or when the browser fails, the plain read stands.
+
+A page that still reads as almost nothing, or that refused the plain fetch as a bot, is asked for
+one last time through Bright Data's Web Unlocker when BRIGHTDATA_API_KEY is set (its zone is
+BRIGHTDATA_ZONE, "web_unlocker" unless set). Only the page's address is sent there too.
+BRIGHTDATA_API replaces the API's address, for a network whose DNS filter blocks the usual one.
+
+A post on X or a video on YouTube is read by sites.py instead."""
 
 from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -18,10 +27,14 @@ import httpx
 import trafilatura
 from pypdf import PdfReader
 
+from . import sites
+
 
 MAX_FETCH_BYTES = 30_000_000   # of one page or PDF; more than that is not something to read whole
 RENDER_BELOW = 400             # characters: a page that reads as less than this was probably drawn by its scripts
 RENDER_API = "https://api.cloudflare.com/client/v4/accounts/{account}/browser-run/markdown"
+UNLOCK_API = "https://ub.api.brightdata.com/request"
+REFUSED = {403, 406, 429, 503}  # statuses a site gives a visitor it takes for a bot; a 404 or a sign-in is not one
 
 
 def _is_url(s: str) -> bool:
@@ -67,6 +80,36 @@ def rendered(url: str) -> str:
     return reply["result"]
 
 
+def unlocked(url: str) -> tuple[bytes, str, str] | None:
+    """What the page returned through Bright Data's Web Unlocker, in _fetch's shape; None when
+    that is not set up or did not work, which is never a reason to fail the save."""
+    key = os.environ.get("BRIGHTDATA_API_KEY", "").strip()
+    if not key:
+        return None
+    zone = os.environ.get("BRIGHTDATA_ZONE", "").strip() or "web_unlocker"
+    api = os.environ.get("BRIGHTDATA_API", "").strip() or UNLOCK_API
+    data = bytearray()
+    try:
+        with httpx.stream("POST", api, timeout=60, headers={"Authorization": f"Bearer {key}"},
+                          json={"zone": zone, "url": url, "format": "raw"}) as resp:
+            # The API answers 200 even when the page did not load: the page's own status, and
+            # the reason for a refusal, are in headers.
+            status = resp.headers.get("x-brd-status-code") or str(resp.status_code)
+            problem = resp.headers.get("x-brd-err-code") or resp.headers.get("x-brd-error-code")
+            if resp.status_code != 200 or problem or not status.startswith("2"):
+                print(f"Web Unlocker could not load {url} ({problem or 'HTTP ' + status})", file=sys.stderr)
+                return None
+            for part in resp.iter_bytes():
+                data += part
+                if len(data) > MAX_FETCH_BYTES:
+                    print(f"Web Unlocker returned too much for {url}", file=sys.stderr)
+                    return None
+            return bytes(data), resp.headers.get("content-type", ""), resp.encoding or "utf-8"
+    except httpx.HTTPError as exc:
+        print(f"Web Unlocker could not load {url} ({type(exc).__name__})", file=sys.stderr)
+        return None
+
+
 def _pdf_text(reader: PdfReader) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
@@ -88,6 +131,52 @@ def from_response(url: str, data: bytes, content_type: str, encoding: str, title
     return url, title or page_title, extracted or ""
 
 
+def _front_title(drawn: str) -> str:
+    """The title in the front matter that starts a rendered page; "" when it has none."""
+    front = re.match(r"---\n(.*?)^---[ \t]*$", drawn, re.S | re.M)
+    line = re.search(r"^title:[ \t]*(.*?)[ \t]*$", front.group(1), re.M) if front else None
+    named = line.group(1) if line else ""
+    if len(named) > 1 and named[0] == named[-1] == '"':
+        try:
+            return json.loads(named).strip()        # a quoted value escapes as JSON does
+        except ValueError:
+            return named[1:-1].strip()
+    return named
+
+
+def _load_url(url: str, title: str | None) -> tuple[str, str, str]:
+    """A plain fetch, then a browser, then Web Unlocker, stopping at the first that reads as a page."""
+    refused = None
+    try:
+        data, content_type, encoding = _fetch(url)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in REFUSED:
+            raise
+        refused, source, found_title, text = exc, url, title or url, ""
+    else:
+        source, found_title, text = from_response(url, data, content_type, encoding, title)
+        if _is_pdf(data, content_type):
+            return source, found_title, text
+
+    if refused is None and len(text.strip()) < RENDER_BELOW:
+        drawn = rendered(url)
+        if len(drawn.strip()) > len(text.strip()):
+            text = drawn
+            # The plain read's title can be that of a notice ("Please update your browser").
+            named = _front_title(drawn)
+            if named and not title:
+                found_title = named
+    if len(text.strip()) < RENDER_BELOW:
+        reply = unlocked(url)
+        if reply:
+            _, better_title, better = from_response(url, *reply, title)
+            if len(better.strip()) > len(text.strip()):
+                return url, better_title if refused or found_title == url else found_title, better
+    if refused and not text.strip():
+        raise refused
+    return source, found_title, text
+
+
 def load(target: str, title: str | None = None) -> tuple[str, str, str]:
     """Return (source, title, text).
 
@@ -100,13 +189,9 @@ def load(target: str, title: str | None = None) -> tuple[str, str, str]:
         return f"stdin:{digest}", title or f"stdin {digest}", text
 
     if _is_url(target):
-        data, content_type, encoding = _fetch(target)
-        source, found_title, text = from_response(target, data, content_type, encoding, title)
-        if len(text.strip()) < RENDER_BELOW and not _is_pdf(data, content_type):
-            drawn = rendered(target)
-            if len(drawn.strip()) > len(text.strip()):
-                text = drawn
-        return source, found_title, text
+        if found := sites.load(target):
+            return target, title or found[0], found[1]
+        return _load_url(target, title)
 
     path = Path(target).expanduser()
     if not path.is_file():

@@ -64,18 +64,18 @@ const minutes = (since) => Number(since.slice(0, -1)) * { m: 1, h: 60, d: 1440 }
 const within = (since) => events.filter((event) => Date.now() - Date.parse(`${event.at}Z`) <= minutes(since) * 60_000);
 
 const openNotes = [
-	{ source: "session:demo-1", title: "Phone sign-in and the new Home", at: ago(300), folder: "~/Projects/recall", kind: "claude", items: [
+	{ source: "session:demo-1", title: "Phone sign-in and the new Home", at: ago(300), folder: "~/Projects/recall", project: "recall", kind: "claude", items: [
 		{ id: "open:0123456789ab", kind: "step", text: "Sign-in was not tested on the phone. Open the app once to confirm." },
 		{ id: "open:2123456789ab", kind: "step", text: "Decide whether saved pages should keep their images." },
 		{ id: "open:1123456789ab", kind: "todo", text: "The `RELEASE` setting is not shown anywhere in the app." },
 		{ id: "open:4123456789ab", kind: "check", text: "Offline use was not tested with the connection off." },
 		{ id: "open:5123456789ab", kind: "idea", text: "A weekly digest of what was saved could go to the phone." },
 	] },
-	{ source: "session:demo-2", title: "Chat about the weekend plans", at: ago(2000), folder: null, kind: "hermes", items: [
+	{ source: "session:demo-2", title: "Chat about the weekend plans", at: ago(2000), folder: null, project: null, kind: "hermes", items: [
 		{ id: "open:3123456789ab", kind: "step", text: "Book the table for Saturday." },
 		{ id: "open:6123456789ab", kind: "waiting", text: "The restaurant will confirm by email." },
 	] },
-	{ source: "session:demo-3", title: "Moving the notes to the new laptop", at: ago(14_500), folder: "~/Notes", kind: "claude", items: [
+	{ source: "session:demo-3", title: "Moving the notes to the new laptop", at: ago(14_500), folder: "~/Notes", project: "notes", kind: "claude", items: [
 		{ id: "open:7123456789ab", kind: "todo", text: "The old laptop still holds the scanned receipts." },
 		{ id: "open:8123456789ab", kind: "check", text: "The copy was not compared file by file." },
 		{ id: "open:a123456789ab", kind: "idea", text: "The notes could sync through a shared folder." },
@@ -86,6 +86,26 @@ const agedOut = (note, item) => ["check", "idea"].includes(item.kind) && Date.no
 const closedItems = [
 	{ id: "open:9123456789ab", text: "Nothing is pushed to GitHub.", how: "done", why: "The session pushed the branch and opened a pull request.",
 		quote: "Pushed the branch.", by: "session:demo-1", at: ago(200), title: "Earlier work on the Home page" },
+];
+
+const stackJobs = [
+	{ id: "password-manager", job: "password manager", value: "1Password", group: "accounts", check: "test -S ~/.1password/agent.sock && echo 1Password", expect: "1Password",
+		since: ago(60 * 24 * 18), by: "imported", was: ["Proton Pass"], history: [{ value: "Proton Pass", since: ago(60 * 24 * 40), until: ago(60 * 24 * 18), by: "app" }],
+		result: { ok: true, output: "1Password", at: ago(4) } },
+	{ id: "terminal", job: "terminal", value: "Ghostty", group: "desktop", check: "grep -i 'Mod+Return' ~/.config/niri/dms/binds.kdl", expect: "ghostty",
+		since: ago(60 * 3), by: "assistant", was: ["WezTerm", "Rio"], history: [
+			{ value: "WezTerm", since: ago(60 * 24 * 50), until: ago(60 * 3), by: "app" }, { value: "Rio", since: null, until: null, by: "imported" }],
+		result: { ok: false, output: "Mod+Return { spawn \"wezterm\"; }", at: ago(4) } },
+	{ id: "browser", job: "browser", value: "Brave Origin Beta", group: "desktop", check: "", expect: "", since: ago(60 * 24 * 30), by: "imported",
+		was: ["Google Chrome Beta"], history: [{ value: "Google Chrome Beta", since: null, until: null, by: "imported" }], result: null },
+	{ id: "main-calendar", job: "main calendar", value: "iCloud \"Calendar\" on you@example.com", group: "", check: "", expect: "",
+		since: ago(60 * 24 * 4), by: "imported", was: [], history: [], result: null },
+];
+
+for (const job of stackJobs) job.revision = "0";
+const conflicts = [
+	{ id: "1", change: "WezTerm → Ghostty", text: "The terminal shortcut opens WezTerm.", dismissed: false },
+	{ id: "2", change: "Proton Pass → 1Password", text: "Use Proton Pass for logins.", dismissed: false },
 ];
 
 async function sample(method, url, body) {
@@ -104,6 +124,56 @@ async function sample(method, url, body) {
 		return [200, { days: Math.min(Number(q.get("days") ?? 14), 90), total: notes.reduce((sum, n) => sum + n.items.length, 0), notes, kinds, hidden }];
 	}
 	if (method === "GET" && path === "/open/closed") return [200, { closed: closedItems }];
+	if (method === "GET" && path === "/stack/conflicts") return [200, { items: conflicts }];
+	if (method === "POST" && path === "/stack/conflicts") {
+		const index = conflicts.findIndex((c) => c.id === body.id);
+		if (index < 0) return [409, { error: "Reload the inbox." }];
+		if (["dismiss", "reopen"].includes(body.action)) conflicts[index].dismissed = body.action === "dismiss";
+		else conflicts.splice(index, 1);
+		return [200, { resolved: body.id }];
+	}
+	if (method === "GET" && path === "/stack") return [200, { items: stackJobs, checked: ago(4) }];
+	if (method === "POST" && path === "/stack") {
+		const id = String(body?.job ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+		if (!id || !String(body?.value ?? "").trim()) return [400, { error: "the job and the value are needed" }];
+		let job = stackJobs.find((j) => j.id === id);
+		if (body.revision !== (job?.revision ?? "new")) return [409, { error: "Reload the stack." }];
+		if (!job) stackJobs.push(job = { id, job: body.job, value: body.value, group: "", check: "", expect: "", since: ago(0), by: "app", was: [], history: [], result: null });
+		else if (job.value !== body.value) {
+			job.history.unshift({ value: job.value, since: job.since, until: ago(0), by: job.by });
+			job.was = [...new Set(job.history.map((h) => h.value).filter((v) => v !== body.value))];
+			Object.assign(job, { value: body.value, since: ago(0), by: "app", result: null });
+		}
+		if (body.check != null) Object.assign(job, { check: body.check, expect: body.expect ?? "", result: null });
+		job.revision = String(Number(job.revision ?? "0") + 1);
+		if (body.group != null) job.group = body.group;
+		return [200, { item: job }];
+	}
+	if (method === "DELETE" && path.startsWith("/stack/")) {
+		const at = stackJobs.findIndex((j) => j.id === decodeURIComponent(path.slice(7)));
+		if (at < 0) return [404, { error: "no such job on the stack" }];
+		if (q.get("revision") !== stackJobs[at].revision) return [409, { error: "Reload the stack." }];
+		stackJobs.splice(at, 1);
+		return [200, { removed: true }];
+	}
+	if (method === "POST" && path === "/open/close") {
+		const out = { closed: [], already: [], missing: [] };
+		for (const ident of new Set(body.ids)) {
+			const found = openNotes.flatMap((n) => n.items.map((i) => ({ ...i, title: n.title }))).find((i) => i.id === ident);
+			const how = closedItems.some((c) => c.id === ident) ? "already" : found ? "closed" : "missing";
+			out[how].push(ident);
+			if (how === "closed") closedItems.unshift({ id: ident, text: found.text, how: body.how ?? "done", why: "", quote: "", by: "app", at: ago(0), title: found.title });
+		}
+		return [200, out];
+	}
+	if (method === "POST" && path === "/open/reopen") {
+		let reopened = 0;
+		for (const ident of body.ids) {
+			const at = closedItems.findIndex((c) => c.id === ident);
+			if (at >= 0) { closedItems.splice(at, 1); reopened += 1; }
+		}
+		return [200, { reopened }];
+	}
 	if (method === "POST" && /^\/open\/[^/]+\/done$/.test(path)) {
 		const ident = decodeURIComponent(path.split("/")[2]);
 		const found = openNotes.flatMap((n) => n.items.map((i) => ({ ...i, title: n.title }))).find((i) => i.id === ident);

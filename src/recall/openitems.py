@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from pymongo import UpdateOne
+
 from . import db, sync
 from .config import Settings, personal
 
@@ -288,11 +290,24 @@ class Store:
     def closed(self, ids: list[str]) -> set[str]:
         return {d["_id"] for d in self.coll.find({"_id": {"$in": ids}, "kind": "closed"}, {"_id": 1})} if ids else set()
 
-    def close(self, item: Item, how: str, why: str, by: str, now: datetime, quote: str = "") -> None:
-        self.coll.replace_one({"_id": item.id}, {
+    @staticmethod
+    def _closure(item: Item, how: str, why: str, by: str, now: datetime, quote: str = "") -> dict:
+        return {
             "_id": item.id, "kind": "closed", "text": item.text, "source": item.source, "title": item.title,
             "opened_at": item.when, "how": how, "why": why, "quote": quote, "closed_by": by, "closed_at": now,
-        }, upsert=True)
+        }
+
+    def close(self, item: Item, how: str, why: str, by: str, now: datetime, quote: str = "") -> None:
+        self.coll.replace_one({"_id": item.id}, self._closure(item, how, why, by, now, quote), upsert=True)
+
+    def close_many(self, items: list[Item], how: str, why: str, by: str, now: datetime) -> set[str]:
+        """Close the items that are still open and return their ids. $setOnInsert leaves an item
+        that something else closed in the meantime exactly as it is."""
+        if not items:
+            return set()
+        done = self.coll.bulk_write([UpdateOne({"_id": i.id}, {"$setOnInsert": {k: v for k, v in self._closure(i, how, why, by, now).items() if k != "_id"}},
+                                               upsert=True) for i in items], ordered=False)
+        return set((done.upserted_ids or {}).values())
 
     def orphans(self, sources: list[str]) -> list[dict]:
         """Closures of items of these notes that were not carried to a reworded item yet."""
@@ -312,6 +327,9 @@ class Store:
 
     def reopen(self, item_id_: str) -> bool:
         return self.coll.delete_one({"_id": item_id_, "kind": "closed"}).deleted_count > 0
+
+    def reopen_many(self, ids: list[str]) -> int:
+        return self.coll.delete_many({"_id": {"$in": ids}, "kind": "closed"}).deleted_count if ids else 0
 
     def recent(self, limit: int = 30) -> list[dict]:
         """The latest closures; one carried to a reworded item is listed under its new wording only."""
@@ -409,6 +427,7 @@ ITEM_ID = re.compile(r"^open:[0-9a-f]{12}$")
 HAND_DAYS = 90          # how far back an item can be closed by hand (the longest window open_items shows)
 HAND_HOWS = ("done", "dropped")
 MAX_WHY = 300
+MAX_BULK = 2000         # items one request may close or reopen
 
 
 def find(settings: Settings, item: str, now: datetime | None = None,
@@ -424,26 +443,66 @@ def find(settings: Settings, item: str, now: datetime | None = None,
     return None
 
 
-def close_by_hand(settings: Settings, item: str, how: str = "done", why: str = "", by: str = "hand",
-                  store=None, now: datetime | None = None,
-                  load: Callable[[Settings, datetime], list[dict]] | None = None) -> Item:
-    """Take one item off the list because its owner says so. `by` names where that was said
-    (hand: the command line, app, assistant). Raises LookupError when no note of the last
-    HAND_DAYS days lists the item, ValueError for a bad id, way or reason."""
-    if not ITEM_ID.match(item or ""):
+def check_ids(ids: list[str]) -> None:
+    if not all(isinstance(i, str) and ITEM_ID.match(i) for i in ids):
         raise ValueError("an open item's id looks like open:0123456789ab")
+
+
+def check_hand(how: str, why: str) -> str:
+    """The reason of a closure by hand, tidied; ValueError for a way or a reason that is not allowed."""
     if how not in HAND_HOWS:
         raise ValueError(f"how is one of: {', '.join(HAND_HOWS)}")
     why = " ".join((why or "").split())
     if len(why) > MAX_WHY:
         raise ValueError(f"the reason is longer than {MAX_WHY} characters")
     sync.refuse_secret(why)
+    return why
+
+
+def close_by_hand(settings: Settings, item: str, how: str = "done", why: str = "", by: str = "hand",
+                  store=None, now: datetime | None = None,
+                  load: Callable[[Settings, datetime], list[dict]] | None = None) -> Item:
+    """Take one item off the list because its owner says so. `by` names where that was said
+    (hand: the command line, app, assistant). Raises LookupError when no note of the last
+    HAND_DAYS days lists the item, ValueError for a bad id, way or reason."""
+    check_ids([item])
+    why = check_hand(how, why)
     now = now or datetime.now(timezone.utc)
     found = find(settings, item, now, load)
     if found is None:
         raise LookupError(f"no session note of the last {HAND_DAYS} days lists {item}")
     (store or Store(settings)).close(found, how, why, by, now)
     return found
+
+
+@dataclass
+class Bulk:
+    """What closing many items at once did with each id."""
+    closed: list[Item]      # closed now
+    already: list[str]      # were closed before, and left as they were
+    missing: list[str]      # no note of the last HAND_DAYS days lists them
+
+
+def close_many(settings: Settings, ids: list[str], how: str = "done", why: str = "", by: str = "hand",
+               store=None, now: datetime | None = None,
+               load: Callable[[Settings, datetime], list[dict]] | None = None) -> Bulk:
+    """close_by_hand for many items with one reading of the notes. An id that no note lists does
+    not stop the others. An item something else closed meanwhile keeps that closure, so undoing
+    this one (reopening `closed`) never brings back what a session settled."""
+    from . import serve
+
+    ids = list(dict.fromkeys(ids))
+    check_ids(ids)
+    why = check_hand(how, why)
+    now = now or datetime.now(timezone.utc)
+    store = store or Store(settings)
+    listed = {i.id: i for s in read_notes((load or serve._note_chunks)(settings, now - timedelta(days=HAND_DAYS))) for i in s.items}
+    gone = store.closed(ids)
+    todo = [listed[i] for i in ids if i in listed and i not in gone]
+    closed = store.close_many(todo, how, why, by, now)
+    gone |= {i.id for i in todo} - closed       # closed by something else since the read above
+    return Bulk([i for i in todo if i.id in closed], [i for i in ids if i in gone],
+                [i for i in ids if i not in listed and i not in gone])
 
 
 # ----- settling ------------------------------------------------------------------

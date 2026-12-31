@@ -3,9 +3,10 @@
 Each check answers one question a person would ask ("is the sink running?",
 "can I still reach Atlas?") and returns a line. A check is `ok`, a `warn`
 (shown, never pushed) or a failure. With `--alert`, a failure seen on two
-checks in a row goes to the phone through Bark (BARK_KEY in the environment,
-encrypted when BARK_ENC_KEY is set too); without the key, or if the send fails,
-a desktop notification instead. One more message follows when everything is
+checks in a row goes to the phone through Pushover (PUSHOVER_USER_KEY and
+PUSHOVER_APP_TOKEN in the environment), or through Bark when Pushover is not set
+up or fails (BARK_KEY, encrypted when BARK_ENC_KEY is set too); without either,
+or if both sends fail, a desktop notification instead. One more message follows when everything is
 fine again, and a reminder once a day while something stays broken.
 
 What it cannot see: the machine being off, or Proton Pass being unreachable,
@@ -21,6 +22,7 @@ import secrets
 import socket
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -261,6 +263,55 @@ def check_note_sizes(settings: Settings) -> Check | None:
     return Check("note sizes", False, f"past {limit} KB: {named} (shorten with {hint})", warn=True)
 
 
+def check_current(settings: Settings | None = None, load=None, verify=None) -> Check | None:
+    """The stack (what this machine uses now) against the machine: a check that no longer prints what the
+    stack says means the stack (or the machine) is wrong, and every assistant would be told the
+    wrong thing. With settings, the stack comes from the database: the old file is imported into
+    it once, each result is kept with its job for the apps, and the file is rewritten as a copy.
+    None when there is nothing to check."""
+    from . import current, stack
+
+    items = None
+    try:
+        if settings is not None and load is None:
+            items = stack.items(settings)
+            if not items and not stack.initialized(settings):
+                legacy = current.load()
+                if not legacy:
+                    return None
+                stack.import_slots(settings, legacy)
+                items = stack.items(settings)
+            slots = [i.slot() for i in items]
+        else:
+            slots = (load or current.load)()
+    except current.Invalid as exc:
+        return Check("current setup", False, f"{current.path()} is broken: {exc}")
+    except Exception as exc:
+        return Check("current setup", False, f"could not load the stack ({type(exc).__name__})")
+    results = (verify or current.verify_local)(slots)
+    if items is not None:
+        try:
+            stack.record(settings, results)
+            copy = stack.export(items)
+            where = current.path()
+            if not where.is_file() or where.read_text() != copy:
+                current.write_local(where, copy)
+        except Exception as exc:
+            return Check("current setup", False, f"could not save checks or file copy ({type(exc).__name__})")
+    if not slots:
+        return None
+    pending = [r.slot.job for r in results if r.pending]
+    bad = [r for r in results if not r.ok and not r.pending]
+    if pending and not bad:
+        return Check("current setup", False, "needs local approval: " + ", ".join(pending)
+                     + " (recall stack approve <job>)", warn=True)
+    if not bad:
+        return Check("current setup", True, f"{len(results)} of {len(slots)} checked, all match")
+    named = "; ".join(f"{r.slot.job} is not {r.slot.value} ({r.output[:60] or 'no output'})" for r in bad[:3])
+    more = f" and {len(bad) - 3} more" if len(bad) > 3 else ""
+    return Check("current setup", False, f"{named}{more}: fix the machine or the stack in the recall app")
+
+
 def run(settings: Settings, restarts: dict | None = None, now: datetime | None = None) -> tuple[list[Check], dict]:
     """All checks, plus the restart counts to hand to the next run."""
     now = now or datetime.now(timezone.utc)
@@ -272,7 +323,7 @@ def run(settings: Settings, restarts: dict | None = None, now: datetime | None =
                    check_metrics(settings, now), check_events(settings, now), check_feedback(settings, now)]
         checks += [c for c in (check_note_sizes(settings),) if c]
     checks += [check_embeddings(settings), check_spool(now), check_vault_key()]
-    checks += [c for c in (check_assistant(), check_online()) if c]
+    checks += [c for c in (check_assistant(), check_online(), check_current(settings)) if c]
     return checks, counts
 
 
@@ -325,18 +376,36 @@ def _seal(payload: dict, key: str) -> dict:
     return {"ciphertext": base64.b64encode(enc.update(data) + enc.finalize()).decode(), "iv": iv}
 
 
-def push(title: str, body: str) -> str:
-    """Send to the phone through Bark. Returns how it went out: 'bark', 'desktop' or 'failed'.
+def _not_sent(service: str, exc: Exception) -> None:
+    """Say in the log why a push failed: the next service hides it otherwise. Never the request, which holds the keys."""
+    why = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+    print(f"{service} did not take the push ({why})", file=sys.stderr)
 
-    A new problem rings even when the phone is silenced (Bark's "critical" level, which
-    needs Critical Alerts allowed for Bark on the phone); reminders, recoveries and the
-    test message arrive as time-sensitive notifications.
+
+def push(title: str, body: str) -> str:
+    """Send to the phone. Returns how it went out: 'pushover', 'bark', 'desktop' or 'failed'.
+
+    Pushover first: a new problem is high priority (skips quiet hours), reminders,
+    recoveries and the test message are normal. Bark is the fallback: a new problem
+    rings even when the phone is silenced (Bark's "critical" level); the rest arrive as
+    time-sensitive notifications.
     """
+    calm = title.startswith(CALM_TITLES)
+    user, token = os.environ.get("PUSHOVER_USER_KEY"), os.environ.get("PUSHOVER_APP_TOKEN")
+    if user and token:
+        try:
+            httpx.post("https://api.pushover.net/1/messages.json", timeout=15, data={
+                "token": token, "user": user, "title": title[:250], "message": body[:1024] or "(no body)",
+                "priority": "0" if calm else "1", "url": "https://recall.example.com/", "url_title": "recall",
+            }).raise_for_status()
+            return "pushover"
+        except httpx.HTTPError as exc:
+            _not_sent("Pushover", exc)
     bark_key = os.environ.get("BARK_KEY")
     if bark_key:
         payload = {
             "title": title[:250], "body": body[:1024], "group": "recall", "url": "https://recall.example.com/",
-            "level": "timeSensitive" if title.startswith(CALM_TITLES) else "critical",
+            "level": "timeSensitive" if calm else "critical",
         }
         try:
             enc_key = os.environ.get("BARK_ENC_KEY")
@@ -345,8 +414,8 @@ def push(title: str, body: str) -> str:
             httpx.post(os.environ.get("BARK_URL", "https://api.day.app").rstrip("/") + "/push", timeout=15,
                        json={**payload, "device_key": bark_key}).raise_for_status()
             return "bark"
-        except (httpx.HTTPError, ValueError):  # ValueError: a key that is not 32 characters
-            pass
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: a key that is not 32 characters
+            _not_sent("Bark", exc)
     try:
         subprocess.run(["notify-send", "--app-name=recall", "--urgency=critical", title, body], timeout=10, check=True)
         return "desktop"

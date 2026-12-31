@@ -16,7 +16,7 @@ const list = (source, name) => JSON.parse(new RegExp(`const ${name} = (\\[[^\\]]
 test("the page only refers to files that exist", () => {
 	const paths = [...read("app/index.html").matchAll(/(?:href|src)="(\/[^"#]*)"/g)].map((m) => m[1]);
 	assert.ok(paths.includes("/app.js") && paths.includes("/app.css") && paths.includes("/manifest.webmanifest"));
-	for (const path of paths) assert.ok(inApp(path) || path in { "/search": 1, "/memories": 1, "/timeline": 1, "/open": 1 }, `${path} is missing`);
+	for (const path of paths) assert.ok(inApp(path) || path in { "/search": 1, "/memories": 1, "/timeline": 1, "/open": 1, "/stack": 1 }, `${path} is missing`);
 	for (const [, font] of read("app/app.css").matchAll(/url\("([^"]+)"\)/g)) assert.ok(inApp(font), `${font} is missing`);
 });
 
@@ -25,6 +25,14 @@ test("the Open page is a page of the app and closes items through the API", () =
 	assert.match(app, /"\/open": openItems/);
 	assert.match(app, /api\(`\/open\/\$\{encodeURIComponent\(item\.id\)\}\/\$\{closing \? "done" : "reopen"\}`, \{ method: "POST" \}\)/);
 	assert.match(app, /"aria-describedby": textId/);      // each Done button is tied to the item it closes
+});
+
+test("many open items are closed and brought back in one request, and only rows on screen", () => {
+	const app = read("app/app.js");
+	assert.match(app, /api\("\/open\/close", \{ method: "POST", body: \{ ids, how \} \}\)/);
+	assert.match(app, /api\("\/open\/reopen", \{ method: "POST", body: \{ ids \} \}\)/);
+	assert.match(app, /if \(row\.hidden\) box\.checked = false;/);
+	assert.match(app, /"aria-labelledby": textId/);     // each checkbox is named by its item
 });
 
 test("a failure is a message that stays, and every message can be dismissed", () => {

@@ -66,6 +66,7 @@ Settings are Worker secrets, none are in this repository:
 | `MONGODB_USERNAME`, `MONGODB_PASSWORD` | a database user limited to the recall database |
 | `VOYAGE_API_KEY`, `VOYAGE_MODEL` | embeddings |
 | `RECALL_AGENT_KEYS` | `name:<sha256 of the key>` per agent key (not secret: only hashes); main README, "Online" |
+| `SENTRY_DSN` | optional: the DSN of a Sentry project. The container then reports errors, traces and warning logs, never note text, queries or tool inputs (`src/recall/telemetry.py`). Not secret, but kept out of the repository |
 | `RECALL_OWNER` | optional: your name, as the `remember` example should write it; main README, "Learning from Hermes conversations" |
 | `RECALL_APP_REDIRECT` | optional: where the iPhone app's sign-in comes back to, the app's URL scheme (which needs a period in it) followed by `://signed-in`, such as `com.example.recall://signed-in`. Not secret. Leave it out when there is no iPhone app |
 
@@ -121,7 +122,9 @@ its MX and SPF records).
 
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_BROWSER_TOKEN` (a secret; a token with the
 "Browser Run - Edit" permission) are passed to the container when set, so a mailed
-link to a page that needs a browser is read in one.
+link to a page that needs a browser is read in one. `BRIGHTDATA_API_KEY` (a secret) and,
+when the zone is not called `web_unlocker`, `BRIGHTDATA_ZONE` are passed the same way, for
+a page that refuses both, for long posts on X, and for videos YouTube refuses to show a server.
 
 `deploy.sh` uses podman, so no root daemon is needed. wrangler's own build works only
 with Docker: with podman the pushed image gets a different digest than the one wrangler

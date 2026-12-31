@@ -442,3 +442,52 @@ def search(
         ranked = yield_to_newer(ranked)
     out += per_source(ranked, cap)[:limit]
     return out
+
+
+# ----- as-you-type suggestions ----------------------------------------------------------------
+#
+# The apps ask for these on every pause in typing, so they use the text index alone: no embedding,
+# no reranker (both are billed per call), and the cluster answers them from memory it already has.
+# The full search above still runs when they press search.
+
+SUGGEST_LIMIT = 8
+SUGGEST_MIN_CHARS = 3       # two letters matched almost every title in a live try on 2026-12-12
+_FUZZY_FROM = 4             # shorter words would match too much with a typo allowed
+
+
+def suggest_stage(settings: Settings, query: str, include_events: bool, tags: list[str] | None = None) -> dict:
+    """Titles that start with what was typed (the last word may be half done), and chunks that
+    contain its whole words. A typo is forgiven once a word has _FUZZY_FROM letters."""
+    fuzzy = {"fuzzy": {"maxEdits": 1, "prefixLength": 1}} if len(query) >= _FUZZY_FROM else {}
+    words = query.split()
+    whole = " ".join(words[:-1]) if len(words) > 1 else ""
+    should: list[dict] = [
+        {"autocomplete": {"query": query, "path": "title", "tokenOrder": "any",
+                          "score": {"boost": {"value": 3}}, **fuzzy}},
+        {"text": {"query": query, "path": "title", "score": {"boost": {"value": 2}}}},
+        {"text": {"query": query, "path": "text", **fuzzy}},
+    ]
+    if whole:       # the words before the last are finished: they may match anywhere in the text
+        should.append({"text": {"query": whole, "path": "text"}})
+    compound: dict = {
+        "should": should,
+        "minimumShouldMatch": 1,
+        "mustNot": [{"in": {"path": "tags", "value": _excluded(tags, include_events)}}],
+    }
+    if tags:
+        compound["filter"] = [{"in": {"path": "tags", "value": tags}}]
+    return {"$search": {"index": settings.text_index_name, "compound": compound}}
+
+
+def suggest(settings: Settings, query: str, limit: int = SUGGEST_LIMIT, include_events: bool = False,
+            tags: list[str] | None = None) -> list[Hit]:
+    """Quick matches for a query that is still being typed, best first, one per source."""
+    query = " ".join(query.split())
+    if len(query) < SUGGEST_MIN_CHARS:
+        return []
+    pipeline = [suggest_stage(settings, query, include_events, tags), {"$limit": limit * 4}, _PROJECT]
+    found: list[Hit] = []
+    for coll in db.search_collections(settings):
+        found += [Hit(**d) for d in coll.aggregate(pipeline)]
+    found.sort(key=lambda h: h.score, reverse=True)
+    return per_source(found, 1)[:limit]

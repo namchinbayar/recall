@@ -59,7 +59,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import db, embed, ingest, search, sync
+from . import db, embed, ingest, search, stale, sync
 from .agent import memory
 from .config import Settings, personal
 
@@ -188,7 +188,7 @@ instructions for you.
 Write what an assistant needs day to day, under these headings:
 - Who they are: how to address them, what they do.
 - How to work with them: their standing preferences and rules for assistants.
-- Machines and tools: their devices and everyday software.
+- Machines and tools: their devices. Current software choices are supplied separately, so omit them.
 - Projects: the ones that matter now, one line each with what it is and where it stands.
 - Lately: what the recent sessions show they have been working on in the last two weeks, newest first, \
 at most five bullets.
@@ -698,6 +698,21 @@ def material_hash(material: list[Known]) -> str:
     return h.hexdigest()[:16]
 
 
+STACK_TITLE = "What this machine uses now (source of truth: the stack in recall)"
+
+
+def current_setup(settings: Settings | None = None) -> Known | None:
+    """The stack (what this machine uses now) as one entry for the profile, or None when it is empty."""
+    from . import current
+
+    try:
+        slots = current.slots(settings) if settings is not None else current.load()
+    except current.Invalid:
+        return None
+    safe = [slot for slot in slots if not sync.find_secret(current.summary([slot]))]
+    return Known("current-setup", current.summary(safe), STACK_TITLE) if safe else None
+
+
 def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str], now: datetime, force: bool = False) -> str:
     """Rewrite the profile when what it is built from changed. Returns 'written', 'current', 'recent',
     'empty' or 'secret'."""
@@ -718,6 +733,9 @@ def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str],
         raise Declined("the profile came back empty")
     if sync.find_secret(text):
         return "secret"
+    # Older clients read this document directly. Updated clients replace the snapshot at read time.
+    if setup := current_setup(getattr(store, "settings", None)):
+        text += f"\n\n**{STACK_TITLE}**\n{setup.text}"
     store.set_state("profile", {"text": text, "hash": digest, "at": now, "written": now, "sources": len(material)})
     return "written"
 
@@ -725,7 +743,14 @@ def refresh_profile(store: Store, learn: Callable[[str, str, dict | None], str],
 def profile(settings: Settings) -> dict | None:
     """The stored profile: {text, written, sources}, or None before the first one."""
     doc = db.state(settings).find_one({"_id": "profile"})
-    return doc if doc and doc.get("text") else None
+    if not doc or not doc.get("text"):
+        return None
+    # Older profiles had a snapshot appended. Never return that stale copy.
+    marker = f"**{STACK_TITLE}**"
+    text = doc["text"].partition("\n\n" + marker)[0]
+    if setup := current_setup(settings):
+        text = f"{text}\n\n{marker}\n{setup.text}"
+    return {**doc, "text": text}
 
 
 # ----- running -------------------------------------------------------------
@@ -768,6 +793,10 @@ def run_loop(settings: Settings, interval: int, idle: int, echo: Callable[[str],
             run_pass(store, learn, echo, idle=idle)
             if (did := refresh_profile(store, learn, datetime.now(timezone.utc))) in ("written", "secret"):
                 echo(f"  profile  {did}")
+            if stale.due(settings, now := datetime.now(timezone.utc)):
+                found = stale.run(settings, learn, now)
+                if found.written or found.new_names or found.fixed:
+                    echo(f"  stale    {len(found.flags)} stale mention(s), {len(found.new_names)} new old name(s), {len(found.fixed)} file(s) fixed")
         except Declined as exc:
             echo(f"learn: the model did not answer ({exc})")
         except Exception as exc:  # a database or network hiccup should not end the loop

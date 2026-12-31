@@ -656,13 +656,16 @@ async function search({ params, paint, live }) {
 	box.addEventListener("change", go);
 	const results = el("div", {});
 
+	const suggestions = el("div", { "aria-live": "polite" });
 	paint(page("search", "blue", null,
 		el("form", { class: "search-form", role: "search", onsubmit: (event) => { event.preventDefault(); go(); } },
 			el("label", { class: "sr", for: "q" }, "Search recall"),
 			input,
 			el("button", { type: "submit", "aria-label": "Find" }, arrow())),
 		el("label", { class: "check" }, box, "Include alerts and chats"),
+		suggestions,
 		results));
+	asYouType(input, suggestions, results, q, events, live, go);
 	if (!q) return input.focus();
 
 	results.replaceChildren(wait());
@@ -687,6 +690,40 @@ async function search({ params, paint, live }) {
 	} catch (error) {
 		if (!(error instanceof SignedOut) && live()) results.replaceChildren(problem(error));
 	}
+}
+
+/** Matches while typing, from titles and whole words only (no meaning search, so they cost nothing).
+ * They show once typing pauses and hide the last results; Enter still runs the full search. */
+function asYouType(input, box, results, searched, events, live, go) {
+	let timer = 0;
+	let asked = 0;
+	const words = () => input.value.split(/\s+/).filter(Boolean).join(" ");
+	const clear = () => { box.replaceChildren(); results.hidden = false; };
+	input.addEventListener("input", () => {
+		clearTimeout(timer);
+		const q = words();
+		if (q.length < 3 || q === searched) return clear();
+		timer = setTimeout(async () => {
+			const mine = ++asked;
+			try {
+				const { hits = [] } = await api("/suggest", { method: "POST", body: { q, limit: 8, events } });
+				if (mine !== asked || !live() || words() !== q) return;
+				results.hidden = true;
+				box.replaceChildren(el("div", { class: "list" },
+					el("button", { type: "button", class: "row hit suggest-all", onclick: go },
+						el("div", { class: "row-title" }, `Search by meaning for \u201C${q}\u201D`)),
+					el("p", { class: "label" }, hits.length ? "Matches as you type" : "No titles start with that yet"),
+					hits.map((hit) =>
+						el("a", { class: "row hit hit-link", href: itemHref(hit.source) },
+							el("div", { class: "row-meta" },
+								el("span", { class: `label kind-${kindOf(hit.kind)}` }, [kindName(hit.kind), day(hit.at)].filter(Boolean).join(" · "))),
+							el("div", { class: "row-title" }, hit.title || "Untitled"),
+							el("div", { class: "row-text clamp-1" }, plain(hit.text))))));
+			} catch {
+				// A convenience only: when it fails, the full search still works.
+			}
+		}, 220);
+	});
 }
 
 /** A stroke icon drawn from one path; decoration only, so screen readers skip it. */
@@ -849,6 +886,11 @@ const CLOSED_BY = { hand: "by hand", app: "in the app", assistant: "through an a
 const OPEN_KINDS = [
 	["step", "Yours"], ["todo", "Unfinished"], ["waiting", "Waiting"], ["check", "Unverified"], ["idea", "Ideas"], ["other", "Not sorted"],
 ];
+// What the list is narrowed to. Kept while the app is open, so picking another kind or going back
+// keeps it; never put in the address, so what is searched for stays out of the request logs.
+const openFind = { q: "", project: "", age: "" };
+const NO_PROJECT = "-"; // no project is ever called this
+const OPEN_AGES = [["", "any age"], ["7", "older than a week"], ["30", "older than a month"]];
 const openKindName = (kind) => OPEN_KINDS.find(([value]) => value === kind)?.[1] ?? "Not sorted";
 
 async function openItems({ params, paint }) {
@@ -916,39 +958,168 @@ async function openItems({ params, paint }) {
 				`${count(hidden)} unverified ${hidden === 1 ? "note or idea" : "notes and ideas"} older than a week ${hidden === 1 ? "is" : "are"} hidden. `,
 				el("a", { href: link(kind, days, true) }, hidden === 1 ? "Show it" : "Show them"))
 			: null;
+	const entries = []; // every row on the page: its item, its note, and how to mark it closed
+	const list = notes.length
+		? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all", entries)))
+		: null;
+	const tools = list ? openTools(list, entries, days) : null;
 	paint(frame(total,
 		total ? kinds() : null,
-		notes.length
-			? el("div", { class: "open-notes" }, notes.map((note) => openNote(note, changed, kind === "all")))
+		tools?.find,
+		list
+			? [list, tools.none, tools.bar]
 			: empty(total ? "Nothing of this kind is open." : `Nothing is open from the last ${data.days ?? days} days.`),
 		el("p", { class: "small muted open-foot" }, `From the sessions of the last ${data.days ?? days} days. `, other),
 		older));
 }
 
-function openNote(note, changed, labelled) {
+/** Narrowing the list by words, project and age, and closing many items at once. Selecting is a
+ *  mode of its own, so the list stays plain until it is asked for. Only rows that are on screen
+ *  can be selected: whatever a filter hides is let go, and is never closed unseen. */
+function openTools(list, entries, days) {
+	const projects = [...new Set(entries.map(({ note }) => note.project ?? NO_PROJECT))].sort();
+	const ages = OPEN_AGES.filter(([value]) => Number(value) < days);
+	if (openFind.project && !projects.includes(openFind.project)) openFind.project = "";
+	if (!ages.some(([value]) => value === openFind.age)) openFind.age = "";
+
+	const words = el("input", { type: "search", placeholder: "Find in this list", "aria-label": "Find in this list", autocomplete: "off", spellcheck: "false" });
+	words.value = openFind.q;
+	const choice = (key, label, options) => {
+		const box = el("select", { "aria-label": label }, options.map(([value, name]) => el("option", { value }, name)));
+		box.value = openFind[key];
+		box.addEventListener("change", () => { openFind[key] = box.value; narrow(); });
+		return box;
+	};
+	const start = el("button", { class: "button", type: "button", onclick: () => selecting(true) }, "Select");
+	const find = el("div", { class: "open-find", role: "search" }, words,
+		projects.length > 1 ? choice("project", "Project", [["", "any project"], ...projects.map((name) => [name, name === NO_PROJECT ? "no project" : name])]) : null,
+		ages.length > 1 ? choice("age", "Age", ages) : null,
+		start);
+	const none = el("p", { class: "small muted", hidden: true }, "Nothing here matches.");
+
+	const all = el("input", { type: "checkbox" });
+	const tally = el("span", { role: "status" });
+	const done = el("button", { class: "button primary", type: "button", onclick: () => close("done") }, "Done");
+	const drop = el("button", { class: "button", type: "button", onclick: () => close("dropped") }, "Drop");
+	const picking = el("div", { class: "open-bar" },
+		el("label", { class: "check" }, all, "All shown"), tally,
+		el("span", { class: "open-bar-end" }, done, drop, el("button", { class: "button quiet", type: "button", onclick: () => selecting(false) }, "Cancel")));
+	const bar = el("div", { class: "open-bar-slot" });
+
+	const shown = () => entries.filter(({ row }) => !row.hidden && !row.classList.contains("closed"));
+	const picked = () => shown().filter(({ box }) => box.checked);
+	const recount = () => {
+		const [some, of] = [picked().length, shown().length];
+		all.checked = of > 0 && some === of;
+		all.indeterminate = some > 0 && some < of;
+		tally.textContent = `${count(some)} of ${count(of)}`;
+		for (const button of [done, drop]) button.disabled = some === 0;
+	};
+	const narrow = () => {
+		const wanted = openFind.q.toLowerCase().split(/\s+/).filter(Boolean);
+		const before = openFind.age ? Date.now() - Number(openFind.age) * 86_400_000 : Infinity;
+		for (const { item, note, row, box } of entries) {
+			const text = `${item.text} ${note.title}`.toLowerCase();
+			row.hidden = !(wanted.every((word) => text.includes(word))
+				&& (!openFind.project || (note.project ?? NO_PROJECT) === openFind.project)
+				&& (before === Infinity || (dateOf(note.at)?.getTime() ?? Infinity) < before));
+			if (row.hidden) box.checked = false;
+		}
+		for (const group of list.children) group.hidden = !group.querySelector(".open-row:not([hidden])");
+		none.hidden = entries.some(({ row }) => !row.hidden);
+		recount();
+	};
+	const selecting = (on) => {
+		list.classList.toggle("selecting", on);
+		start.hidden = on;
+		for (const { box } of entries) box.checked = false;
+		bar.replaceChildren(...(on ? [picking] : []));
+		recount();
+		(on ? all : start).focus({ preventScroll: true });
+	};
+	const mark = (ids, closed) => {
+		const those = new Set(ids);
+		for (const entry of entries) if (those.has(entry.item.id)) entry.mark(closed);
+	};
+	const close = async (how) => {
+		const button = how === "done" ? done : drop;
+		const ids = picked().map(({ item }) => item.id);
+		if (!ids.length || !busy(button, true)) return;
+		try {
+			const answer = await api("/open/close", { method: "POST", body: { ids, how } });
+			mark([...answer.closed, ...answer.already], true);
+			selecting(false);
+			if (answer.missing.length) toast(`${plural(answer.missing.length, "item")} could not be closed: no session lists ${answer.missing.length === 1 ? "it" : "them"} any more. Reload the page.`, { error: true });
+			if (answer.closed.length) offerUndo(answer.closed, how);
+		} catch (error) {
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		} finally {
+			busy(button, false);
+		}
+	};
+	// Stays until it is used, dismissed or another selection begins: a wrong batch is easy to miss.
+	const offerUndo = (ids, how) => {
+		const undo = el("button", { class: "button", type: "button", onclick: async () => {
+			if (!busy(undo, true)) return;
+			try {
+				await api("/open/reopen", { method: "POST", body: { ids } });
+				mark(ids, false);
+				bar.replaceChildren();
+				recount();
+				start.focus({ preventScroll: true });
+				toast("Back on the list");
+			} catch (error) {
+				busy(undo, false);
+				if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+			}
+		} }, "Undo all");
+		const said = `${plural(ids.length, "item")} ${how === "done" ? "marked done" : "dropped"}`;
+		bar.replaceChildren(el("div", { class: "open-bar" }, el("span", {}, said),
+			el("span", { class: "open-bar-end" }, undo,
+				el("button", { class: "button quiet", type: "button", onclick: () => { bar.replaceChildren(); start.focus({ preventScroll: true }); } }, "Dismiss"))));
+		announce(said, false);
+		undo.focus({ preventScroll: true });
+	};
+
+	words.addEventListener("input", () => { openFind.q = words.value; narrow(); });
+	all.addEventListener("change", () => { for (const { box } of shown()) box.checked = all.checked; recount(); });
+	list.addEventListener("change", recount);
+	narrow();
+	return { find, none, bar };
+}
+
+function openNote(note, changed, labelled, entries) {
 	const where = note.folder ?? (note.kind === "hermes" ? "Hermes" : null);
 	return el("div", { class: "open-note" },
 		el("p", { class: "label kind-session" }, [day(note.at), where].filter(Boolean).join(" · ")),
 		el("h2", {}, el("a", { href: itemHref(note.source) }, note.title)),
-		el("ul", { class: "open-list", role: "list" }, note.items.map((item) => openRow(item, changed, labelled))));
+		el("ul", { class: "open-list", role: "list" }, note.items.map((item) => openRow(item, changed, labelled, entries && { note, entries }))));
 }
 
-function openRow(item, changed, labelled) {
+function openRow(item, changed, labelled, select) {
 	const textId = `open-${item.id.replace(/[^0-9a-z]/g, "-")}`;
 	const button = el("button", { class: "button quiet", type: "button", "aria-describedby": textId }, "Done");
+	const box = select ? el("input", { type: "checkbox", "aria-labelledby": textId }) : null;
 	const row = el("li", { class: "open-row" },
+		box ? el("label", { class: "check open-pick" }, box) : null,
 		el("div", {},
 			el("p", { id: textId }, inline(item.text)),
 			labelled ? el("p", { class: "small muted" }, openKindName(item.kind)) : null),
 		button);
+	const mark = (closing) => {
+		if (row.classList.contains("closed") === closing) return;
+		row.classList.toggle("closed", closing);
+		button.textContent = closing ? "Undo" : "Done";
+		if (box) box.disabled = closing;
+		changed(closing ? -1 : 1, item.kind ?? "other");
+	};
+	select?.entries.push({ item, note: select.note, row, box, mark });
 	button.addEventListener("click", async () => {
 		if (!busy(button, true)) return;
 		const closing = !row.classList.contains("closed");
 		try {
 			await api(`/open/${encodeURIComponent(item.id)}/${closing ? "done" : "reopen"}`, { method: "POST" });
-			row.classList.toggle("closed", closing);
-			button.textContent = closing ? "Undo" : "Done";
-			changed(closing ? -1 : 1, item.kind ?? "other");
+			mark(closing);
 			toast(closing ? "Marked done" : "Back on the list");
 		} catch (error) {
 			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
@@ -987,6 +1158,286 @@ function closedRow(row, after) {
 			el("button", { class: "button quiet", type: "button", "aria-describedby": textId, onclick: reopen }, "Reopen")));
 }
 
+// ----- stack: what this machine uses now ----------------------------------------------
+// One value per job. The value it replaces is kept with the dates it was used, and the machine checks
+// the ones that have a check every ten minutes (`recall doctor`). Every assistant reads this list.
+
+const stackHref = (id) => `/stack/job?${new URLSearchParams({ id })}`;
+const SET_BY = { app: "the app", assistant: "an assistant", cli: "the command line", imported: "the old file" };
+
+/** Whether the machine agreed at the last check, as a dot colour and words. */
+function checkState(job) {
+	if (!job.check) return { tone: "none", text: "no check" };
+	if (job.status === "approval") return { tone: "attention", text: "needs approval on this machine" };
+	if (job.status === "stale") return { tone: "attention", text: "check overdue" };
+	if (!job.result) return { tone: "wait", text: "not checked yet" };
+	if (job.result.ok) return { tone: "ok", text: "the machine agrees" };
+	return { tone: "bad", text: "the machine disagrees" };
+}
+
+function checkLabel(job, state) {
+	const at = job.status !== "approval" && job.result?.at;
+	return at ? `${state.text} · ${day(at)} at ${clock(at)}` : state.text;
+}
+
+function stackRow(job) {
+	const state = checkState(job);
+	return el("li", { class: "stack-row" },
+		el("a", { href: stackHref(job.id) },
+			el("span", { class: `dot dot-${state.tone}`, "aria-hidden": "true" }),
+			el("span", { class: "stack-main" },
+				el("span", { class: "label" }, job.job),
+				el("span", { class: "stack-value" }, job.value),
+				job.was.length ? el("span", { class: "small muted" }, `was ${job.was.join(", ")}`) : null,
+				job.check ? el("span", { class: "small muted" }, checkLabel(job, state)) : null)));
+}
+
+/** A labelled text field. */
+function field(label, props) {
+	const id = `f-${props.name}`;
+	const { multiline, value, ...rest } = props;
+	const input = multiline
+		? el("textarea", { id, autocomplete: "off", ...rest }, value ?? "")   // a textarea's text is its content
+		: el("input", { id, type: "text", autocomplete: "off", value, ...rest });
+	return el("div", { class: "field" }, el("label", { for: id }, label), input);
+}
+
+/** Send one change to the stack; returns the job as recall now has it, or null when it failed. */
+async function setStack(body, button) {
+	if (!busy(button, true)) return null;
+	try {
+		return (await api("/stack", { method: "POST", body })).item;
+	} catch (error) {
+		if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		return null;
+	} finally {
+		busy(button, false);
+	}
+}
+
+function addJobForm() {
+	const add = el("button", { class: "button", type: "submit" }, "Add");
+	const form = el("form", { class: "stack-form" },
+		field("Job", { name: "job", placeholder: "e.g. terminal", maxlength: "60", required: true }),
+		field("Uses", { name: "value", placeholder: "e.g. Ghostty", maxlength: "120", required: true }),
+		add);
+	form.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const data = new FormData(form);
+		const job = await setStack({ revision: "new", job: data.get("job").trim(), value: data.get("value").trim() }, add);
+		if (job) navigate(stackHref(job.id));
+	});
+	return el("details", { class: "stack-add" }, el("summary", {}, "Add a job"), form);
+}
+
+const STACK_VIEW = "recall-stack-view"; // list or cards, as last chosen on this device
+
+/** The jobs by group, groups in the order their first job was added; jobs without one last. */
+function stackGroups(jobs) {
+	const groups = new Map();
+	for (const job of jobs) {
+		const name = job.group || "other";
+		if (!groups.has(name)) groups.set(name, []);
+		groups.get(name).push(job);
+	}
+	const other = groups.get("other");
+	if (other) { groups.delete("other"); groups.set("other", other); }
+	return [...groups];
+}
+
+function stackCards(jobs) {
+	return el("div", { class: "stack-cards" }, stackGroups(jobs).map(([name, members]) => {
+		const bad = members.filter((job) => checkState(job).tone === "bad").length;
+		return win({ name, tone: bad ? "gold" : "blue", count: bad ? `${bad} disagree` : count(members.length), heading: "h2", cls: "stack-card" },
+			el("ul", { class: "stack-list", role: "list" }, members.map(stackRow)));
+	}));
+}
+
+async function stackPage({ params, paint }) {
+	document.title = "Stack · recall";
+	const asked = params.get("view");
+	if (asked === "list" || asked === "cards") localStorage.setItem(STACK_VIEW, asked);
+	const view = asked === "list" || asked === "cards" ? asked : localStorage.getItem(STACK_VIEW) === "cards" ? "cards" : "list";
+	paint(page("stack", "blue", null, wait()));
+	const data = await api("/stack");
+	const jobs = data.items ?? [];
+	const bad = jobs.filter((job) => checkState(job).tone === "bad");
+	paint(page("stack", "blue", plural(jobs.length, "job"),
+		el("p", { class: "small muted" }, "What this machine uses now. The machine runs approved checks every ten minutes. Checks older than 30 minutes are overdue."),
+		el("a", { class: "stack-inbox", href: "/stack/conflicts" }, "Review memory conflicts →"),
+		jobs.length ? chips(view, [["list", "List"], ["cards", "Cards"]], (value) => `/stack?view=${value}`, "View") : null,
+		bad.length ? el("div", { class: "notice", "data-error": true },
+			el("p", {}, el("strong", {}, `The machine disagrees about ${bad.map((job) => job.job).join(", ")}.`),
+				" Change the machine, or change the value here.")) : null,
+		!jobs.length
+			? empty("Nothing is on the stack yet. Add a job: what it is for and what you use for it.")
+			: view === "cards" ? stackCards(jobs) : el("ul", { class: "stack-list", role: "list" }, jobs.map(stackRow)),
+		addJobForm(),
+		el("p", { class: "small muted" }, data.checked ? `Last checked ${day(data.checked)} at ${clock(data.checked)}.` : "The machine has not checked anything yet.")));
+}
+
+function conflictRow(item) {
+	const save = async (button, action, fact) => {
+		if (!busy(button, true)) return;
+		try {
+			await api("/stack/conflicts", { method: "POST", body: { id: item.id, action, fact } });
+			toast({ correct: "Memory corrected", historical: "Moved to Retired", dismiss: "Dismissed", reopen: "Reopened" }[action]);
+			show({ y: scrollY });
+		} catch (error) {
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		} finally { busy(button, false); }
+	};
+	const action = (name, label) => el("button", { type: "button", class: "button quiet", onclick: async (event) => {
+		const button = event.currentTarget;
+		if (name === "historical" && !await ask({ title: "Keep this memory as history?",
+			text: "It will leave active search. You can restore it from Retired.", yes: "Move to Retired" })) return;
+		await save(button, name);
+	} }, label);
+	const submit = el("button", { type: "submit", class: "button primary" }, "Save correction");
+	const edit = el("form", { class: "conflict-edit" },
+		el("textarea", { "aria-label": "Corrected memory", required: true, maxlength: "2000", rows: 4 }, item.text), submit);
+	edit.addEventListener("submit", (event) => {
+		event.preventDefault();
+		save(submit, "correct", edit.querySelector("textarea").value.trim());
+	});
+	return el("article", { class: "row conflict" },
+		el("p", { class: "small muted" }, item.change),
+		el("p", { class: "stack-value" }, item.text),
+		item.dismissed ? el("div", { class: "row-actions" }, action("reopen", "Reopen")) : [
+			el("div", { class: "row-actions" }, action("historical", "Keep as history"), action("dismiss", "Dismiss")),
+			el("details", { class: "stack-add" }, el("summary", {}, "Correct memory"), edit),
+		]);
+}
+
+async function stackConflicts({ params, paint }) {
+	document.title = "Memory conflicts · recall";
+	paint(page("memory conflicts", "gold", null, wait()));
+	const { items } = await api("/stack/conflicts");
+	const dismissed = params.get("show") === "dismissed";
+	const pending = items.filter((i) => !i.dismissed).length;
+	const visible = items.filter((i) => i.dismissed === dismissed);
+	paint(page("memory conflicts", "gold", plural(pending, "open conflict"),
+		el("a", { href: "/stack" }, "← Stack"),
+		el("p", { class: "small muted" }, "These memories mention a previous stack value. Dismiss keeps the memory searchable. History moves it to ",
+			el("a", { href: "/memories?show=retired" }, "Retired"), "."),
+		chips(dismissed ? "dismissed" : "open", [["open", "Open", pending], ["dismissed", "Dismissed", items.length - pending]],
+			(value) => `/stack/conflicts?show=${value}`),
+		visible.length ? visible.map(conflictRow) : empty(dismissed ? "No dismissed conflicts." : "No memory conflicts to review.")));
+}
+
+/** "Dec 14 – Dec 17", or what is known of it. */
+function span(from, to) {
+	if (!from && !to) return "before the stack";
+	if (!from) return `until ${day(to)}`;
+	return to ? `${day(from)} – ${day(to)}` : `since ${day(from)}`;
+}
+
+async function stackJob({ params, paint }) {
+	const id = params.get("id") ?? "";
+	document.title = "Stack · recall";
+	paint(page("stack", "blue", null, wait()));
+	const data = await api("/stack");
+	const job = (data.items ?? []).find((each) => each.id === id);
+	if (!job) {
+		return paint(page("stack", "blue", null, empty("This job is not on the stack."), el("a", { class: "button", href: "/stack" }, "Back to the stack")));
+	}
+	document.title = `${job.job} · stack · recall`;
+	const state = checkState(job);
+
+	const change = el("button", { class: "button primary", type: "submit" }, "Change");
+	const changeForm = el("form", { class: "stack-form" },
+		field("Uses now", { name: "value", value: job.value, maxlength: "120", required: true }), change);
+	changeForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const value = new FormData(changeForm).get("value").trim();
+		if (value === job.value) return;
+		if (await setStack({ revision: job.revision, job: job.job, value }, change)) {
+			toast(`${job.job} is now ${value}`);
+			show();
+		}
+	});
+
+	const save = el("button", { class: "button", type: "submit" }, "Save check");
+	const checkForm = el("form", { class: "stack-form stack-check" },
+		field("Command the machine runs", { name: "check", value: job.check, maxlength: "500", multiline: true, spellcheck: "false", placeholder: "e.g. grep -i terminal ~/.config/niri/dms/binds.kdl" }),
+		field("Its output contains", { name: "expect", value: job.expect, maxlength: "120", placeholder: "e.g. ghostty" }),
+		save);
+	checkForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const data = new FormData(checkForm);
+		if (await setStack({ revision: job.revision, job: job.job, value: job.value, check: data.get("check").trim(), expect: data.get("expect").trim() }, save)) {
+			toast(data.get("check").trim() ? "Check saved. New commands need approval on this machine." : "Check removed");
+			show();
+		}
+	});
+
+	const keep = el("button", { class: "button", type: "submit" }, "Save group");
+	const groups = [...new Set((data.items ?? []).map((each) => each.group).filter(Boolean))];
+	const groupForm = el("form", { class: "stack-form" },
+		field("Group", { name: "group", value: job.group, maxlength: "40", list: "stack-groups", placeholder: "e.g. desktop" }),
+		el("datalist", { id: "stack-groups" }, groups.map((name) => el("option", { value: name }))),
+		keep);
+	groupForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const group = new FormData(groupForm).get("group").trim();
+		if (group === job.group) return;
+		if (await setStack({ revision: job.revision, job: job.job, value: job.value, group }, keep)) {
+			toast(group ? `${job.job} is in ${group}` : `${job.job} has no group`);
+			show();
+		}
+	});
+
+	const remove = async (event) => {
+		const button = event.currentTarget;
+		if (!(await ask({ title: `Take ${job.job} off the stack?`, text: "Its values stay known as old names, so recall still finds notes that name them.", yes: "Remove" }))) return;
+		if (!busy(button, true)) return;
+		try {
+			await api(`/stack/${encodeURIComponent(job.id)}?revision=${encodeURIComponent(job.revision)}`, { method: "DELETE" });
+			toast(`Removed ${job.job}`);
+			navigate("/stack");
+		} catch (error) {
+			busy(button, false);
+			if (!(error instanceof SignedOut)) toast(error.message, { error: true });
+		}
+	};
+
+	const timeline = [{ value: job.value, since: job.since, until: null, by: job.by, now: true }, ...(job.history ?? [])];
+	paint(page(job.job, "blue", null,
+		el("p", { class: "stack-now" }, job.value),
+		el("p", { class: "small muted" },
+			el("span", { class: `dot dot-${state.tone}`, "aria-hidden": "true" }), ` ${checkLabel(job, state)}`),
+		changeForm,
+		el("h2", { class: "stack-heading" }, "History"),
+		el("ol", { class: "stack-history", role: "list" }, timeline.map((entry) =>
+			el("li", { class: entry.now ? "now" : null },
+				el("span", { class: "stack-value" }, entry.value),
+				el("span", { class: "small muted" }, [entry.now ? "now" : null, span(entry.since, entry.until),
+					entry.by ? `set by ${SET_BY[entry.by] ?? entry.by}` : null].filter(Boolean).join(" · ")),
+				!entry.now && entry.value !== job.value ? el("button", {
+					type: "button", class: "button quiet", "aria-label": `Restore ${entry.value} in recall`,
+					onclick: async (event) => {
+						if (await setStack({ job: job.job, revision: job.revision, value: entry.value }, event.currentTarget)) {
+							toast(`Restored ${entry.value} in recall`);
+							show();
+						}
+					},
+				}, "Restore in recall") : null))),
+		job.was.length ? el("p", { class: "small muted" }, "recall looks for notes that still name an old value every hour. ",
+			el("a", { href: itemHref("stale:notes") }, "See what it found")) : null,
+		el("details", { class: "stack-add", open: ["attention", "bad"].includes(state.tone) },
+			el("summary", {}, job.check ? "the machine's check" : "Add a check"),
+			el("p", { class: "small muted" }, "Approve new or changed commands on this machine with ", el("code", {}, `recall stack approve ${job.id}`),
+				". Only successful commands with matching output pass."),
+			checkForm,
+			job.result?.output ? [el("p", { class: "label" }, "Last output"), el("pre", { class: "stack-output" }, job.result.output)] : null),
+		el("details", { class: "stack-add" },
+			el("summary", {}, job.group ? `Group: ${job.group}` : "Add to a group"),
+			el("p", { class: "small muted" }, "The stack's Cards view puts the jobs of one group together."),
+			groupForm),
+		el("div", { class: "row-actions" },
+			el("button", { class: "button quiet danger", type: "button", onclick: remove }, "Remove from the stack"))));
+}
+
 // ----- profile ---------------------------------------------------------------
 
 async function profile({ paint }) {
@@ -1010,8 +1461,12 @@ async function profile({ paint }) {
 const VIEWS = {
 	"/": home, "/search": search, "/memories": memories, "/timeline": timeline,
 	"/sources": sources, "/item": item, "/profile": profile, "/open": openItems,
+	"/stack": stackPage, "/stack/job": stackJob, "/stack/conflicts": stackConflicts,
 };
-const TABS = { "/": "home", "/search": "search", "/memories": "memories", "/timeline": "timeline", "/open": "open" };
+const TABS = {
+	"/": "home", "/search": "search", "/memories": "memories", "/timeline": "timeline", "/open": "open",
+	"/stack": "stack", "/stack/job": "stack", "/stack/conflicts": "stack",
+};
 let turn = 0; // which page load is current; an older one must not paint
 let depth = 0; // pages opened inside the app, so Back knows whether there is one to go back to
 

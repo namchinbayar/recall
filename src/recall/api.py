@@ -28,7 +28,7 @@ from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import accounts, db, ingest, mcp_server, online, openitems, search
+from . import accounts, brief, db, ingest, mcp_server, online, openitems, search, stack, stale
 from .agent import memory
 from .agent.tools import excerpt
 from .metrics import store as mstore
@@ -180,6 +180,17 @@ def _short(folder: str | None) -> str | None:
     return _HOME.sub("~", folder) if folder else folder
 
 
+_SCRATCH = re.compile(r"^scratch-\d{4}-\d{2}-\d{2}")     # a session's throwaway folder is not a project
+
+
+def _project(folder: str | None) -> str | None:
+    """The project a session's folder belongs to, a worktree counting as its checkout; None outside one."""
+    if not folder or _short(folder).rstrip("/") == "~":      # else the user's own name would read as a project
+        return None
+    name = brief.folder_project(folder)
+    return None if not name or _SCRATCH.match(name) else name
+
+
 # ----- the work, one function per route (blocking; run in a thread) ----------
 
 def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> dict:
@@ -188,6 +199,12 @@ def do_search(q: str, limit: int, tags: list[str], events: bool, full: bool) -> 
     if hits.window:
         out["window"] = hits.window.describe()
     return out
+
+
+def do_suggest(q: str, limit: int, events: bool) -> dict:
+    """Matches for words still being typed: the text index only, so it is quick and costs nothing per call."""
+    hits = search.suggest(mcp_server._settings(), q, limit=limit, include_events=events)
+    return {"query": q, "hits": [hit_json(h, q, False) for h in hits]}
 
 
 def do_memories(limit: int, learned_only: bool) -> dict:
@@ -287,7 +304,8 @@ def do_open(days: int, old: bool = False) -> dict:
 
     out = serve.open_items(mcp_server._settings(), {"days": days, "limit": serve.OPEN_LIMIT[1], "all": old})
     notes = [{
-        "source": n["source"], "title": n["title"], "at": n["date"], "folder": _short(n["folder"]), "kind": n["kind"],
+        "source": n["source"], "title": n["title"], "at": n["date"], "folder": _short(n["folder"]),
+        "project": _project(n["folder"]), "kind": n["kind"],
         "items": [{"id": i, "text": t, "kind": k} for i, t, k in zip(n["ids"], n["items"], n["kinds"])],
     } for n in out["notes"]]
     kinds = Counter(item["kind"] for n in notes for item in n["items"])
@@ -303,6 +321,15 @@ def do_open_done(item: str, how: str, why: str) -> dict:
     return {"closed": {"id": found.id, "text": found.text}}
 
 
+def do_open_close_many(ids: list[str], how: str, why: str) -> dict:
+    done = openitems.close_many(mcp_server._settings(), ids, how, why, by="app")
+    return {"closed": [i.id for i in done.closed], "already": done.already, "missing": done.missing}
+
+
+def do_open_reopen_many(ids: list[str]) -> dict:
+    return {"reopened": openitems.Store(mcp_server._settings()).reopen_many(ids)}
+
+
 def do_open_reopen(item: str) -> dict:
     return {"reopened": openitems.Store(mcp_server._settings()).reopen(item)}
 
@@ -314,6 +341,28 @@ def do_open_closed(limit: int) -> dict:
         "quote": r.get("quote", ""), "by": r.get("closed_by", ""), "at": _when(r.get("closed_at")),
         "title": (r.get("title") or "").removeprefix("Session: "),
     } for r in openitems.Store(mcp_server._settings()).recent(limit)]}
+
+
+def do_stack() -> dict:
+    found = stack.items(mcp_server._settings())
+    checked = [i.result["at"] for i in found if i.result and not i.result.get("pending") and i.result.get("at")]
+    return {"items": [i.public() for i in found], "checked": _when(max(checked)) if checked else None}
+
+
+def do_stack_set(job: str, value: str, check: str | None, expect: str | None,
+                 group: str | None, revision: str) -> dict:
+    item = stack.set_value(mcp_server._settings(), job, value, "app", check=check, expect=expect,
+                           group=group, revision=revision)
+    return {"item": item.public()}
+
+
+def do_stack_remove(ident: str, revision: str) -> dict:
+    settings = mcp_server._settings()
+    if stack.get(settings, ident) is None:
+        raise Refused(404, "no such job on the stack")
+    if not stack.remove(settings, ident, "app", revision=revision):
+        raise stack.Conflict()
+    return {"removed": ident}
 
 
 def do_profile() -> dict:
@@ -377,6 +426,8 @@ def register(server, verifier) -> None:
                     if exc.status == 401:
                         headers["WWW-Authenticate"] = "Bearer"
                     return JSONResponse({"error": exc.message}, status_code=exc.status, headers=headers)
+                except stack.Conflict as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=409, headers=headers)
                 except ValueError as exc:       # the data layer's own refusals (an empty fact, a wrong id)
                     return JSONResponse({"error": str(exc)}, status_code=400, headers=headers)
                 except Exception:
@@ -433,6 +484,15 @@ def register(server, verifier) -> None:
             raise Refused(400, "limit must be a number")
         return await run(do_search, question(body.get("q")), min(max(limit, 1), 20), _tags(body.get("tags")),
                          body.get("events") is True, body.get("full") is True)
+
+    @route("/suggest", "POST", READ)
+    async def suggest_quietly(request: Request) -> dict:
+        """As-you-type matches, with what was typed in the body like /search."""
+        body = await _body(request)
+        limit = body.get("limit", search.SUGGEST_LIMIT)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise Refused(400, "limit must be a number")
+        return await run(do_suggest, question(body.get("q")), min(max(limit, 1), 20), body.get("events") is True)
 
     @route("/memories", "GET", READ)
     async def memories(request: Request) -> dict:
@@ -521,14 +581,67 @@ def register(server, verifier) -> None:
     @route("/open/{id}/done", "POST", WRITE)
     async def open_done(request: Request) -> dict:
         body = await _body(request) if await request.body() else {}
-        how = body.get("how", "done")
-        if how not in openitems.HAND_HOWS:
-            raise Refused(400, f"how is one of: {', '.join(openitems.HAND_HOWS)}")
-        return await run(do_open_done, _open_id(request), how, _text(body, "why", openitems.MAX_WHY, required=False))
+        return await run(do_open_done, _open_id(request), _how(body), _text(body, "why", openitems.MAX_WHY, required=False))
+
+    @route("/open/close", "POST", WRITE)
+    async def open_close_many(request: Request) -> dict:
+        body = await _body(request)
+        return await run(do_open_close_many, _open_ids(body), _how(body), _text(body, "why", openitems.MAX_WHY, required=False))
+
+    @route("/open/reopen", "POST", WRITE)
+    async def open_reopen_many(request: Request) -> dict:
+        return await run(do_open_reopen_many, _open_ids(await _body(request)))
 
     @route("/open/{id}/reopen", "POST", WRITE)
     async def open_reopen(request: Request) -> dict:
         return await run(do_open_reopen, _open_id(request))
+
+    @route("/stack", "GET", READ)
+    async def stack_list(request: Request) -> dict:
+        return await run(do_stack)
+
+    @route("/stack", "POST", WRITE)
+    async def stack_set(request: Request) -> dict:
+        body = await _body(request)
+        return await run(do_stack_set, _text(body, "job", stack.MAX_JOB), _text(body, "value", stack.MAX_VALUE),
+                         _optional(body, "check", stack.MAX_CHECK), _optional(body, "expect", stack.MAX_VALUE),
+                         _optional(body, "group", stack.MAX_GROUP), _optional(body, "revision", 32) or "new")
+
+    @route("/stack/conflicts", "GET", READ)
+    async def stack_inbox(request: Request) -> dict:
+        return {"items": await run(stale.conflicts, mcp_server._settings())}
+
+    @route("/stack/conflicts", "POST", WRITE)
+    async def stack_review(request: Request) -> dict:
+        body = await _body(request)
+        action = _text(body, "action", 16)
+        if action == "historical" and FORGET not in request.state.access.scopes:
+            raise Refused(403, "moving a memory to Retired needs recall:forget")
+        return await run(stale.resolve_conflict, mcp_server._settings(), _text(body, "id", 64), action,
+                         _optional(body, "fact", MAX_FACT))
+
+    @route("/stack/{id}", "DELETE", WRITE)
+    async def stack_remove(request: Request) -> dict:
+        revision = request.query_params.get("revision")
+        if not revision:
+            raise stack.Conflict()
+        return await run(do_stack_remove, _stack_id(request), revision)
+
+
+def _stack_id(request: Request) -> str:
+    ident = request.path_params["id"]
+    if not stack.ID.match(ident):
+        raise Refused(400, "a stack id looks like password-manager")
+    return ident
+
+
+def _optional(body: dict, name: str, limit: int) -> str | None:
+    value = body.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise Refused(400, f"{name} is text of up to {limit} characters")
+    return value
 
 
 def _open_id(request: Request) -> str:
@@ -536,6 +649,23 @@ def _open_id(request: Request) -> str:
     if not openitems.ITEM_ID.match(ident):
         raise Refused(400, "an open item's id looks like open:0123456789ab")
     return ident
+
+
+def _open_ids(body: dict) -> list[str]:
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise Refused(400, "ids is a list of open items' ids")
+    if len(ids) > openitems.MAX_BULK:
+        raise Refused(413, f"at most {openitems.MAX_BULK:,} items at a time")
+    openitems.check_ids(ids)
+    return ids
+
+
+def _how(body: dict) -> str:
+    how = body.get("how", "done")
+    if how not in openitems.HAND_HOWS:
+        raise Refused(400, f"how is one of: {', '.join(openitems.HAND_HOWS)}")
+    return how
 
 
 def _memory_id(request: Request) -> str:
