@@ -504,7 +504,7 @@ def categories_cmd(
             done, left = categories.backfill(settings, ask, typer.echo, limit)
             typer.echo(f"sorted {done}, left {left} unsorted ({model}: {usage['input']} tokens in, {usage['output']} out)")
         elif name:
-            for r in memory.recent(settings, limit or 50, category=name):
+            for r in memory.recent(settings, limit, category=name):
                 typer.echo(f"{r['source']}  {r['created_at'].astimezone():%Y-%m-%d}  {r['text']}")
         else:
             for label, n in categories.counts(settings).items():

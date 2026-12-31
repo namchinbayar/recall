@@ -147,7 +147,10 @@ def backfill(settings: Settings, learn: Callable[[str, str, dict | None], str],
         batch = rows[start:start + BATCH]
         for row, name in zip(batch, classify(learn, [r["text"] for r in batch])):
             if name:
-                coll.update_many({"source": row["source"]}, {"$set": {"tags": retag(row.get("tags"), name)}})
-                done += 1
+                # Only if the tags are still the ones read before the model call: a category someone
+                # chose in the meantime (the app, set_category) stands.
+                had = row.get("tags") or []
+                changed = coll.update_many({"source": row["source"], "tags": had}, {"$set": {"tags": retag(had, name)}})
+                done += 1 if changed.modified_count else 0
         echo(f"{min(start + BATCH, len(rows))} of {len(rows)} read, {done} sorted")
     return done, len(rows) - done

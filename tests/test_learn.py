@@ -26,6 +26,7 @@ class FakeStore(learn.Store):
         self.saved_notes: dict[str, tuple[str, str]] = {}
         self.near: tuple[str, float] | None = None
         self.agents: dict[str, str | None] = {}
+        self.categories: dict[str, str | None] = {}
         self.n = 0
 
     def record_turn(self, doc):
@@ -75,10 +76,11 @@ class FakeStore(learn.Store):
     def nearest_memory(self, vector):
         return self.near
 
-    def add_fact(self, fact, vector, when, session_id, replaces, agent=None):
+    def add_fact(self, fact, vector, when, session_id, replaces, agent=None, category=None):
         self.n += 1
         source = f"memory:{self.n:012x}"
         self.agents[source] = agent
+        self.categories[source] = category
         self.memories[source] = learn.Known(source, fact, when=when)
         return source
 
@@ -149,6 +151,19 @@ def test_due_waits_for_quiet_and_backs_off_after_a_failure():
     ready, active, waiting = learn.due(rows, {"failed": {"retry_after": NOW + timedelta(minutes=30)}}, NOW)
     assert [r["session_id"] for r in ready] == ["quiet"] and (active, waiting) == (1, 1)
     assert len(learn.due(rows, {"failed": {"retry_after": NOW - timedelta(minutes=1)}}, NOW)[0]) == 2
+
+
+def test_a_facts_category_survives_the_second_look_and_reaches_storage():
+    store = FakeStore()
+    say(store, "I got a standing desk, and  from now on keep answers short please.", "Noted.")
+    reply = {**EMPTY, "facts": [
+        {"fact": "Sam  has a standing desk at home.", "replaces": "", "category": "places"},
+        {"fact": "Sam wants short answers from assistants.", "replaces": "", "category": "preferences"},
+        {"fact": "Sam drinks oolong tea in the morning.", "replaces": "", "category": "beverages"},
+    ]}
+    out = learn.read_session(store, store.pending()[0], model(reply), NOW)
+    assert len(out.added) == 3
+    assert [store.categories[s] for s in out.added] == ["places", "preferences", None]
 
 
 def test_a_new_fact_replaces_the_memory_it_corrects_and_nothing_is_deleted():

@@ -55,9 +55,12 @@ class Collection:
         self.docs.extend(dict(d) for d in docs)
 
     def update_many(self, query, change):
+        n = 0
         for d in self.docs:
             if self._match(d, query):
                 d.update(change["$set"])
+                n += 1
+        return type("R", (), {"modified_count": n})()
 
     def delete_many(self, query):
         self.docs = [d for d in self.docs if not self._match(d, query)]
@@ -151,6 +154,17 @@ def test_backfill_sorts_only_what_has_no_category_and_skips_bad_answers(chunks):
     assert len(asked) == 1 and "Ghostty" not in asked[0]
     assert categories.of(tags_of(chunks, a)) == "devices" and categories.of(tags_of(chunks, b)) is None
     assert categories.of(tags_of(chunks, done)) == "stack"
+
+
+def test_backfill_leaves_a_category_chosen_while_the_model_was_asked(chunks):
+    a = memory.remember(S, "Sam has a standing desk.")
+
+    def model(system, prompt, schema):
+        categories.assign(S, a, "places")                       # the app moves it mid-run
+        return json.dumps({"sorted": [{"n": 1, "category": "devices"}]})
+
+    assert categories.backfill(S, model, lambda line: None) == (0, 1)
+    assert categories.of(tags_of(chunks, a)) == "places"
 
 
 def test_classify_gives_none_for_a_reply_that_is_not_the_expected_json():
