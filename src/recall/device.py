@@ -22,7 +22,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import db
+from . import chunk, db
 from .config import Settings
 
 TAGS = ["category:devices", "device", "machine-written"]
@@ -92,10 +92,12 @@ def _packages(run, names: tuple[str, ...]) -> list[str]:
         for line in out.splitlines():
             name, _, version = line.partition(" ")
             found[name] = version
-    elif out := run("dpkg-query", "-W", "-f=${Package} ${Version}\n"):
-        for line in out.splitlines():
-            name, _, version = line.partition(" ")
-            found[name] = version
+    elif out := run("dpkg-query", "-W", "-f=${db:Status-Status} ${Package} ${Version}\n"):
+        for line in out.splitlines():            # a removed package keeps its old version on record
+            state, _, rest = line.partition(" ")
+            name, _, version = rest.partition(" ")
+            if state == "installed":
+                found[name] = version
     elif out := run("rpm", "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n"):
         for line in out.splitlines():
             name, _, version = line.partition(" ")
@@ -114,12 +116,22 @@ def wanted_packages(env=os.environ) -> tuple[str, ...]:
     return tuple(named) or PACKAGES
 
 
+def _session(run, env) -> dict:
+    """The graphical session's variables as the user's service manager has them now. A job that
+    runs for days started with its own copy, from before a login or a change of desktop, so that
+    copy only fills in what the manager does not say."""
+    live = dict(line.split("=", 1) for line in run("systemctl", "--user", "show-environment").splitlines() if "=" in line)
+    return {key: live.get(key) or env.get(key) or "" for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE")}
+
+
 def collect(run=_run, read=_read, env=os.environ) -> dict:
-    """What this machine is, read off the machine. Anything that cannot be read is left empty."""
-    desktop = env.get("XDG_CURRENT_DESKTOP") or env.get("XDG_SESSION_DESKTOP") or ""
-    session = env.get("XDG_SESSION_TYPE") or ""
+    """What this machine is, read off the machine. Anything that cannot be read is left empty.
+    `host` is the whole host name: two machines whose names differ after the first dot keep a card each."""
+    now = _session(run, env)
+    desktop = now["XDG_CURRENT_DESKTOP"] or now["XDG_SESSION_DESKTOP"]
+    session = now["XDG_SESSION_TYPE"]
     return {
-        "host": socket.gethostname().split(".")[0],
+        "host": socket.gethostname(),
         "system": _system(read),
         "kernel": platform.release(),
         "arch": platform.machine(),
@@ -137,7 +149,7 @@ def collect(run=_run, read=_read, env=os.environ) -> dict:
 def render(facts: dict) -> str:
     """The card as text: one line per fact, lists on their own lines. No date, so two runs on an
     unchanged machine give the same words."""
-    host = facts["host"]
+    host = facts["host"].split(".")[0]
     lines = [f"{host} is a computer running {facts['system']}." if facts.get("system") else f"{host} is a computer."]
 
     def one(label: str, value: str) -> None:
@@ -173,10 +185,12 @@ def write(settings: Settings, facts: dict, now: datetime | None = None) -> tuple
     sync.refuse_secret(text)
     source = source_of(facts["host"])
     digest = hashlib.sha256(text.encode()).hexdigest()[:16]
-    stored = db.chunks(settings).find_one({"source": source}, {"_id": 0, "device": 1})
-    if stored and (stored.get("device") or {}).get("hash") == digest:
+    # Unchanged only if every piece of the same card is there: a write cut short leaves fewer.
+    stored = [(r.get("device") or {}) for r in db.chunks(settings).find({"source": source}, {"_id": 0, "device": 1})]
+    pieces = len(chunk.split(text))
+    if len(stored) == pieces and all(d.get("hash") == digest and d.get("pieces") == pieces for d in stored):
         return source, False
     now = now or datetime.now(timezone.utc)
-    ingest.store(settings, source, f"{facts['host']}: this machine, read {now:%Y-%m-%d}", text, TAGS,
-                 extra={"device": {"hash": digest, "host": facts["host"]}})
+    ingest.store(settings, source, f"{facts['host'].split('.')[0]}: this machine, read {now:%Y-%m-%d}", text, TAGS,
+                 extra={"device": {"hash": digest, "host": facts["host"], "pieces": pieces}})
     return source, True

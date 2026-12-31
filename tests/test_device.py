@@ -82,3 +82,39 @@ def test_the_card_is_stored_once_and_again_only_when_it_changes(chunks):
 def test_a_card_reads_as_a_note_and_never_as_a_memory():
     assert api.kind_of("device:luna", device.TAGS) == "note"
     assert "memory" not in device.TAGS
+
+
+def test_two_machines_with_the_same_short_name_keep_a_card_each(chunks):
+    assert device.write(S, facts(host="laptop.home"))[0] == "device:laptop.home"
+    assert device.write(S, facts(host="laptop.work"))[0] == "device:laptop.work"
+    assert len(chunks.docs) == 2
+    assert all(d["text"].startswith("laptop is a computer") for d in chunks.docs)
+
+
+def test_a_card_cut_short_is_written_again(chunks):
+    long = facts(services=[f"service-{i}-" + "x" * 40 for i in range(120)])
+    assert device.write(S, long)[1] is True
+    whole = len(chunks.docs)
+    assert whole > 1
+    chunks.docs.pop()                                       # as if the write stopped partway
+    assert device.write(S, long)[1] is True
+    assert len(chunks.docs) == whole
+    assert device.write(S, long)[1] is False
+
+
+def test_the_desktop_is_the_one_the_session_has_now():
+    def later(*cmd):
+        if cmd[:3] == ("systemctl", "--user", "show-environment"):
+            return "XDG_CURRENT_DESKTOP=niri\nXDG_SESSION_TYPE=wayland\nPATH=/usr/bin\n"
+        return ""
+
+    assert device.collect(later, read, {})["desktop"] == "niri on wayland"           # started before the login
+    assert device.collect(later, read, {"XDG_CURRENT_DESKTOP": "sway"})["desktop"] == "niri on wayland"
+    assert device.collect(lambda *cmd: "", read, {"XDG_CURRENT_DESKTOP": "sway"})["desktop"] == "sway"
+
+
+def test_a_removed_debian_package_is_not_listed():
+    def debian(*cmd):
+        return "installed git 2.43\nconfig-files niri 0.1\n" if cmd[0] == "dpkg-query" else ""
+
+    assert device.collect(debian, read, {})["packages"] == ["git 2.43"]
