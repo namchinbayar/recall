@@ -41,6 +41,20 @@ uv run recall --help
 
 Replace `./notes.md` with a file you want to index. Re-adding a file replaces its stored content. For ongoing folder sync, review the [sample configuration](contrib/sync.example.toml) and preview changes with `uv run recall sync --dry-run`.
 
+### Categories
+
+Every memory can carry one category from a fixed list, next to its freeform tags: identity, preferences, stack, projects, people, devices, health, money, places, routines. An assistant picks it when it calls `remember`, and `recall learn` picks one for each fact it keeps. Memories stored without one are sorted in batches by a model:
+
+```sh
+uv run recall categories                      # how many memories each category holds
+uv run recall categories stack                # the memories in one
+uv run recall categories --backfill --dry-run # how many have none, and how many model calls sorting takes
+uv run recall categories --backfill           # sort them (needs ANTHROPIC_API_KEY)
+uv run recall categories --set memory:0123456789ab devices
+```
+
+Assistants browse with `list_categories`, `list_memories(category=)` and `search(category=)`. The web app's Memories page has a row of categories, and each memory's category can be changed there.
+
 ## Privacy and integrations
 
 Atlas stores indexed content. Voyage AI processes text for embeddings. Start with non-sensitive examples and review what each integration can read before enabling it. Connected assistants may retrieve indexed material.

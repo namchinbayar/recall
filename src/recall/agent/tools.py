@@ -13,10 +13,13 @@ from datetime import datetime, timezone
 from pymongo.errors import OperationFailure
 from voyageai.error import RateLimitError
 
-from .. import ingest, rooms, search
+from .. import categories, ingest, rooms, search
 from ..config import Settings, personal
 from ..metrics import store as mstore
 from . import memory
+
+CATEGORY_HELP = "Where a person browsing would look for it: " + "; ".join(
+    f"{name} ({what})" for name, what in categories.CATEGORIES.items()) + "."
 
 TOOLS: list[dict] = [
     {
@@ -59,6 +62,7 @@ TOOLS: list[dict] = [
                 "fact": {"type": "string", "description": personal("A standalone sentence, e.g. '{Owner} runs niri on CachyOS and prefers Chrome Beta.'")},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional topic tags."},
                 "replaces": {"type": "string", "description": "Id of the memory this fact corrects, memory:xxxxxxxxxxxx."},
+                "category": {"type": "string", "enum": list(categories.NAMES), "description": CATEGORY_HELP},
             },
             "required": ["fact"],
         },
@@ -77,7 +81,10 @@ TOOLS: list[dict] = [
         "description": "List the most recent stored memories with their source ids.",
         "input_schema": {
             "type": "object",
-            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}},
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "category": {"type": "string", "enum": list(categories.NAMES), "description": "Only memories in this category."},
+            },
             "required": [],
         },
     },
@@ -192,6 +199,8 @@ def _review_label(card: dict | None) -> str:
     if not card:
         return ""
     info = [card["confidence"]]
+    if card.get("category"):
+        info.append(card["category"])
     if card["project"]:
         info.append(card["project"])
     if card["copies"]:
@@ -228,7 +237,8 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
             replaces = args.get("replaces") or None
             room = args.get("room") or None
             copies = len(memory.duplicates(settings, replaces)) if replaces else 0
-            source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces, room=room)
+            source = memory.remember(settings, args["fact"], args.get("tags"), replaces=replaces, room=room,
+                                     category=args.get("category") or None)
             return (f"stored as {source}" + (f" in room '{room}'" if room else "")
                     + (f"; retired {replaces}, which it replaces" if replaces else "")
                     + (f", and {copies} identical cop{'y' if copies == 1 else 'ies'} of it" if copies else "")), False
@@ -239,7 +249,8 @@ def run(settings: Settings, name: str, args: dict) -> tuple[str, bool]:
 
         if name == "list_memories":
             room = rooms.require(settings, args["room"]) if args.get("room") else None
-            rows = memory.recent(settings, int(args.get("limit") or 20), room=room, tag=args.get("tag"))
+            rows = memory.recent(settings, int(args.get("limit") or 20), room=room, tag=args.get("tag"),
+                                 category=args.get("category") or None)
             if not rows:
                 return f"no memories in room '{room}'" if room else "no memories stored", False
             reviewed = {} if room else {c["id"]: c for c in memory.review(rows)}

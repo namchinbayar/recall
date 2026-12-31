@@ -26,6 +26,8 @@ SAVE THINGS
                   [--list] [--restore]             the original is kept (--restore puts it back)
   recall learned [--retired] [--profile]           what was learned, what was retired, the profile;
                                                    --restore <id> brings a retired memory back
+  recall categories [name] [--backfill] [--set ID] how many memories each category holds, the memories
+                                                   of one; --backfill sorts those that have none
 
 FIND THINGS
   recall search "..." [-n 8] [--tag t] [--full] [--events]

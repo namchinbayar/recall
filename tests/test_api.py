@@ -186,13 +186,13 @@ def test_saving_a_memory_and_a_note(http, calls):
     assert (resp.status_code, resp.json()) == (201, {"id": MEMORY})
     resp = http.post("/api/v1/notes", json={"text": "First line\nmore"}, headers=bearer())
     assert (resp.status_code, resp.json()) == (201, {"id": "note:abc", "chunks": 1})
-    assert calls == [("do_remember", "Sam uses WezTerm.", ["setup"], None), ("do_note", "First line", "First line\nmore", [])]
+    assert calls == [("do_remember", "Sam uses WezTerm.", ["setup"], None, None), ("do_note", "First line", "First line\nmore", [])]
 
 
 def test_a_memory_can_replace_one_it_corrects(http, calls):
     resp = http.post("/api/v1/memories", json={"fact": "Sam uses Ghostty.", "replaces": MEMORY}, headers=bearer())
     assert resp.status_code == 201
-    assert calls == [("do_remember", "Sam uses Ghostty.", [], MEMORY)]
+    assert calls == [("do_remember", "Sam uses Ghostty.", [], MEMORY, None)]
 
 
 @pytest.mark.parametrize("replaces", ["note:abc", "memory:XYZ", 7, ""])

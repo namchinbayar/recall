@@ -335,8 +335,8 @@ def in_room(fn: Callable[..., str], access: AccessToken, kwargs: dict, error: ty
 # own database. Nothing that reads the owner's machine or life (events, metrics, sessions, open
 # items, the profile, the vault) means anything there.
 MEMBER_TOOLS = frozenset({
-    "search", "remember", "forget", "feedback", "list_memories", "list_sources", "save_note",
-    "create_room", "list_rooms", *ROOM_SHARING, "setup_memory", "what_do_you_know", "memory_resource",
+    "search", "remember", "forget", "feedback", "list_memories", "list_categories", "set_category",
+    "list_sources", "save_note", "create_room", "list_rooms", *ROOM_SHARING, "setup_memory", "what_do_you_know", "memory_resource",
 })
 
 
@@ -372,7 +372,7 @@ def guarded(fn: Callable[..., str], scope: str, error: type[Exception] = ToolErr
             return fn(*args, **kwargs)
         if fn.__name__ not in MEMBER_TOOLS:
             raise error("this is your own recall, with its memory tools only (search, remember, forget, "
-                        "feedback, list_memories, list_sources, save_note, rooms); this one is not part of it")
+                        "feedback, list_memories, categories, list_sources, save_note, rooms); this one is not part of it")
         settings = member_settings(access)
         if not accounts.count_call(mcp_server._owner_settings(), access.subject or ""):
             raise error("this account has used today's calls; try again tomorrow (UTC)")

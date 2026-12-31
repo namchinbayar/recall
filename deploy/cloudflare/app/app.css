@@ -509,3 +509,18 @@ dialog[open]::backdrop { background: rgb(4 6 10 / 0.7); }
 @media (prefers-reduced-motion: reduce) {
 	::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* A memory's category, changed in place. It reads as a label until it is opened. */
+.category-pick {
+	font: inherit;
+	font-size: 0.8125rem;
+	color: inherit;
+	background: transparent;
+	border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+	border-radius: 0;
+	text-transform: lowercase;
+	padding: 0.125rem 0.5rem;
+	min-height: 1.75rem;
+	max-width: 11rem;
+}
+.category-pick:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

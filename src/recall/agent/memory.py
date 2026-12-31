@@ -17,7 +17,7 @@ REPLACED = "replaced by a newer fact"     # the same words `recall learn` writes
 def remember(
     settings: Settings, fact: str, tags: list[str] | None = None, *,
     vector: list[float] | None = None, created_at: datetime | None = None, extra: dict | None = None,
-    replaces: str | None = None, room: str | None = None,
+    replaces: str | None = None, room: str | None = None, category: str | None = None,
 ) -> str:
     """Store one fact as a single chunk. Returns the source id. A fact that looks like it
     holds a secret is refused (ValueError), as sync refuses such a file.
@@ -32,8 +32,11 @@ def remember(
     refused before anything is written.
 
     `room` stores the fact in that room (rooms.py) instead of the owner's own memory; a fact
-    in a room can only replace one in the same room."""
-    from .. import sync
+    in a room can only replace one in the same room.
+
+    `category` is one of categories.NAMES. A fact that replaces another keeps that one's category
+    unless it names its own."""
+    from .. import categories, sync
 
     fact = fact.strip()
     if not fact:
@@ -41,6 +44,10 @@ def remember(
     sync.refuse_secret(fact)
     if any(t == rooms.TAG or t.startswith("room:") or t == "vault" for t in tags or []):
         raise ValueError("use room to choose a shared pool and the vault for secrets")
+    if category:
+        tags = categories.retag(tags, category)
+    elif named := [t for t in tags or [] if t.startswith(categories.PREFIX)]:
+        tags = categories.retag(tags, named[0][len(categories.PREFIX):])     # one, and one on the list
     if room is not None:
         room = rooms.require(settings, room)
         tags = [*(tags or []), rooms.TAG, rooms.tag(room)]
@@ -55,12 +62,14 @@ def remember(
             raise ValueError(f"{replaces} is in {_place(rooms.room_of(old.get('tags')))}, "
                              f"and this fact goes to {_place(room)}: a memory can only replace one in the same place")
         prior = old.get("tags", [])
-        if not room and all(t.startswith(("confidence:", "project:")) for t in tags or []):
-            topics = [t for t in prior if t not in (rooms.TAG, "learned")
-                      and not t.startswith(("room:", "confidence:", "project:"))]
+        if not room and all(t.startswith(("confidence:", "project:", categories.PREFIX)) for t in tags or []):
+            topics = [t for t in prior if t not in (rooms.TAG, "learned", MEMORY_TAG)
+                      and not t.startswith(("room:", "confidence:", "project:", categories.PREFIX))]
             tags = [*(tags or []), *topics]
         if not any(t.startswith("project:") for t in tags):
             tags = [*tags, *(t for t in prior if t.startswith("project:"))]
+        if categories.of(tags) is None and (kept := categories.of(prior)):
+            tags = categories.retag(tags, kept)
         extra = {**(extra or {}), "replaces": replaces}
     labels = sorted({MEMORY_TAG, *(tags or [])})
     copies = duplicates(settings, replaces) if replaces is not None else []
@@ -119,12 +128,17 @@ def forget(settings: Settings, source: str) -> int:
     return db.chunks(settings).delete_many({"source": {"$in": gone}}).deleted_count
 
 
-def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: str | None = None) -> list[dict]:
-    """The newest memories: the owner's own, or with `room`, that room's; with `tag`, only those that also carry it."""
+def recent(settings: Settings, limit: int = 20, tag: str | None = None, room: str | None = None,
+           category: str | None = None) -> list[dict]:
+    """The newest memories: the owner's own, or with `room`, that room's; with `tag` or `category`,
+    only those that also carry it."""
+    from .. import categories
+
+    also = [*([tag] if tag else []), *([categories.tag(category)] if category else [])]
     if room:
-        match = {"tags": {"$all": [MEMORY_TAG, rooms.tag(room), *([tag] if tag else [])]}}
+        match = {"tags": {"$all": [MEMORY_TAG, rooms.tag(room), *also]}}
     else:
-        match = {"tags": {"$all": [MEMORY_TAG, *([tag] if tag else [])], "$nin": [rooms.TAG, "vault"]}}
+        match = {"tags": {"$all": [MEMORY_TAG, *also], "$nin": [rooms.TAG, "vault"]}}
     cur = (
         db.chunks(settings)
         .find(match, {"_id": 0, "source": 1, "text": 1, "tags": 1, "created_at": 1,
@@ -216,6 +230,7 @@ def review(rows: list[dict]) -> list[dict]:
             continue
         card = {"id": row["source"], "text": text, "project": project,
                 "date": row["created_at"].date().isoformat(), "confidence": confidence(tags),
+                "category": next((t[9:] for t in tags if t.startswith("category:")), None),
                 "copies": [], "review": []}
         groups[key] = card
         if match := _PROPERTY.match(" ".join(text.split()).rstrip(".")):
