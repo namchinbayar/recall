@@ -124,3 +124,16 @@ def test_the_profile_tool_takes_sections_and_a_project(known):
     out = mcp_server.profile(sections=["projects"], project="atlas")
     assert out.startswith("(written 2026-12-01 12:00 UTC from 3 notes and memories)")
     assert "atlas" in out and "recall: memory" not in out
+
+
+def test_compact_keeps_the_only_project_when_it_is_the_one_asked_for():
+    text = "**Who they are**\n- Sam.\n\n**Projects**\n- recall: a memory server."
+    assert "recall: a memory server" in profile.assemble(text, project="recall", compact=True)
+    assert "Projects" not in profile.assemble(text, project="other", compact=True)
+
+
+def test_compact_cuts_inside_a_long_first_fact_rather_than_leaving_a_bare_heading():
+    text = "**Who they are**\n- " + "word " * 400
+    out = profile.assemble(text, compact=True)
+    assert out.startswith("**Who they are**\n- word word") and out.endswith("…")
+    assert len(out) <= profile.COMPACT_CHARS + 1

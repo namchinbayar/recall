@@ -163,3 +163,10 @@ async def test_the_tools_confirm_and_list_stale(chunks, monkeypatch):
         assert narrowed.is_error and "leave room" in narrowed.content[0].text
         missing = await client.call_tool("confirm_memory", {"source": "memory:" + "0" * 12})
         assert missing.is_error and "not a stored memory" in missing.content[0].text
+
+
+def test_saying_it_again_also_confirms_copies_under_other_tags(chunks):
+    one = memory.remember(S, "The backups run at two.", created_at=days_ago(500))
+    chunks.insert_one({**chunks.find_one({"source": one}), "source": "memory:" + "e" * 12, "tags": ["backups", "memory"]})
+    assert memory.remember(S, "The backups run at two.") == one
+    assert freshness.waiting(S) == []

@@ -36,7 +36,7 @@ def remember(
 
     `category` is one of categories.NAMES. A fact that replaces another keeps that one's category
     unless it names its own."""
-    from .. import categories, sync
+    from .. import categories, freshness, sync
 
     fact = fact.strip()
     if not fact:
@@ -78,8 +78,7 @@ def remember(
         existing = db.chunks(settings).find_one({"text": fact, "tags": labels}, {"source": 1})
         if existing and MEMORY_ID.fullmatch(existing["source"]):
             # Saying the same fact again says it is still true (freshness.py).
-            db.chunks(settings).update_many({"source": existing["source"]},
-                                            {"$set": {"verified_at": datetime.now(timezone.utc)}})
+            freshness.verify(settings, existing["source"])        # and its copies under other tags
             return existing["source"]
     source = f"memory:{uuid.uuid4().hex[:12]}"
     if vector is None:

@@ -59,9 +59,9 @@ def split(text: str) -> dict[str, str]:
     return {name: "\n".join(lines).strip() for name, lines in out.items() if "\n".join(lines).strip()}
 
 
-def _about(body: str, project: str) -> str:
-    """The lines of a section that name the project (a bullet with the lines under it); the whole
-    section when none does."""
+def _named(body: str, project: str) -> str:
+    """The lines of a section that name the project (a bullet with the lines under it); nothing
+    when none does."""
     want = project.casefold()
     kept, taking = [], False
     for line in body.splitlines():
@@ -70,7 +70,19 @@ def _about(body: str, project: str) -> str:
             taking = want in line.casefold()
         if taking:
             kept.append(line)
-    return "\n".join(kept).strip() or body
+    return "\n".join(kept).strip()
+
+
+def _cut(text: str, limit: int) -> str:
+    """`text` within `limit` characters, ending on a whole line where that leaves anything but a
+    heading, else in the middle of the line."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    whole = head.rsplit("\n", 1)[0].rstrip()
+    if "\n" in head and not re.fullmatch(r"\*\*[^*\n]+\*\*", whole.rsplit("\n", 1)[-1]):
+        return whole + "\n…"
+    return head.rstrip() + "…"
 
 
 def assemble(text: str, sections: list[str] | tuple[str, ...] | None = None, project: str | None = None,
@@ -102,12 +114,10 @@ def assemble(text: str, sections: list[str] | tuple[str, ...] | None = None, pro
             continue
         body = parts[name]
         if project and name in ("projects", "focus"):
-            narrowed = _about(body, project)
-            if compact and narrowed == body:
+            named = _named(body, project)
+            if compact and not named:
                 continue                             # nothing names the project: a compact profile leaves the list out
-            body = narrowed
+            body = named or body
         out.append(f"**{SECTIONS[name][0]}**\n{body}")
     whole = "\n\n".join(out)
-    if compact and len(whole) > COMPACT_CHARS:
-        whole = whole[:COMPACT_CHARS].rsplit("\n", 1)[0].rstrip() + "\n…"
-    return whole
+    return _cut(whole, COMPACT_CHARS) if compact else whole
