@@ -103,6 +103,8 @@ an address a redirect points at. An agent key can search and save; it cannot
 open the vault or forget anything, and a key limited to rooms is refused here.
 Waiting on a far-away recall is bounded by `online_timeout`; a recall that was
 asleep may miss the first prompt and answer from the second.
+A session's start makes two requests, so its hook needs a time limit of at
+least twice `online_timeout`: the examples here give it 20 seconds.
 
 How it behaves:
 

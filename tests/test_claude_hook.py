@@ -386,3 +386,10 @@ def test_the_codex_example_runs_the_script_as_codex():
     assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop"}
     for event, which in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("Stop", "stop")):
         assert hooks[event][0]["hooks"][0]["command"].endswith(f"recall-claude-hook {which} --agent codex")
+
+
+def test_a_session_start_has_time_for_both_of_its_requests_to_a_far_away_recall(hook):
+    need = 2 * hook.DEFAULTS["online_timeout"]
+    for name, key in (("settings.example.json", "hooks"), ("codex-hooks.example.json", "hooks"), ("hooks/hooks.json", "hooks")):
+        start = json.loads((HOOK.parent / name).read_text())[key]["SessionStart"][0]["hooks"][0]
+        assert start["timeout"] > need, name

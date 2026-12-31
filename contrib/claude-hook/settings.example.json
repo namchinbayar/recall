@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "$HOME/.local/bin/recall-claude-hook start", "timeout": 10 }
+          { "type": "command", "command": "$HOME/.local/bin/recall-claude-hook start", "timeout": 20 }
         ]
       }
     ],
