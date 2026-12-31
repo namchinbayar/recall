@@ -192,7 +192,7 @@ async def test_setup_memory_says_where_the_rules_go(host, where):
     async with Client(mcp_server.mcp, raise_exceptions=True) as client:
         text = (await client.get_prompt("setup_memory", {"host": host})).messages[0].content.text
     assert where in text and mcp_server.RULES in text
-    assert ("contrib/claude-hook/" in text) == (host == "claude-code")
+    assert ("contrib/claude-hook/" in text) == (host in ("claude-code", "codex"))
 
 
 def test_the_rules_name_only_tools_that_exist_and_teach_replaces():

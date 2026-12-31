@@ -143,7 +143,7 @@ def kind_of(source: str, tags: list[str]) -> str:
         return "chat" if "hermes" in have else "notification"
     if "session-note" in have:
         return "session"
-    if source.startswith("note:"):
+    if source.startswith(("note:", "device:")):      # a device card reads like a note
         return "note"
     if source.startswith(("http://", "https://")):
         return "page"

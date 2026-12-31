@@ -1,0 +1,12 @@
+{
+  "name": "recall",
+  "description": "recall's own plugins for coding agents",
+  "owner": { "name": "recall" },
+  "plugins": [
+    {
+      "name": "recall",
+      "source": "./contrib/claude-hook",
+      "description": "recall as Claude Code's memory, over the local socket or a hosted recall"
+    }
+  ]
+}

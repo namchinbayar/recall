@@ -1,0 +1,26 @@
+{
+  "description": "recall as Codex's memory: profile and open items at the start, recalled context per prompt, each exchange learned from.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "$HOME/.local/bin/recall-claude-hook start --agent codex", "timeout": 20, "statusMessage": "Asking recall" }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "$HOME/.local/bin/recall-claude-hook prompt --agent codex", "timeout": 10 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "$HOME/.local/bin/recall-claude-hook stop --agent codex", "timeout": 30, "async": true }
+        ]
+      }
+    ]
+  }
+}

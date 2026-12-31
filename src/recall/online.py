@@ -61,8 +61,9 @@ ALGORITHMS = ["RS256"]
 CLOCK_SKEW_S = 30
 USER_AGENT = "recall-online"
 # What a memory provider may ask over HTTPS: everything `recall serve` answers except `store`
-# (events for a stream-less instance) and `open_items` (the homepage's, not an agent's).
-ONLINE_OPS = frozenset({"ping", "context", "profile", "status", "turn"})
+# (events for a stream-less instance). `open_items` is what the Claude Code hook starts a session
+# with; the same key reads the list through the open_items tool.
+ONLINE_OPS = frozenset({"ping", "context", "profile", "status", "turn", "open_items"})
 WRITE_OPS = frozenset({"turn"})
 AGENT_PREFIX = "rk_"        # an agent key; anything else is a sign-in token from the authorization server
 

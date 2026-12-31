@@ -34,7 +34,7 @@ from .config import Settings
 from .stream import spool
 
 STATE = spool.STATE_DIR / "doctor.json"
-UNITS = ("recall-sink", "recall-notify", "recall-spool", "recall-metrics", "recall-sync", "recall-sessions", "recall-serve", "recall-learn")
+UNITS = ("recall-sink", "recall-notify", "recall-spool", "recall-metrics", "recall-sync", "recall-sessions", "recall-serve", "recall-learn", "recall-device")
 VAULT_KEY = Path.home() / ".config" / "recall" / "vault.key"
 METRICS_MAX_AGE = timedelta(minutes=10)
 EVENTS_MAX_AGE = timedelta(hours=36)

@@ -289,7 +289,8 @@ def test_serve_needs_a_key_and_passes_only_the_allowed_ops(agent_http, monkeypat
     assert agent_http.post("/serve", json=body, headers={"Authorization": "Bearer rk_" + "b" * 40}).status_code == 401
     resp = agent_http.post("/serve", json=body, headers=key)
     assert resp.status_code == 200 and resp.json() == {"ok": True} and seen == [("settings", body)]
-    for op in ("store", "open_items", "drop", None):
+    assert agent_http.post("/serve", json={"op": "open_items", "days": 14}, headers=key).status_code == 200
+    for op in ("store", "drop", None):
         assert agent_http.post("/serve", json={"op": op}, headers=key).status_code == 400
     assert agent_http.post("/serve", content=b"[1]", headers=key).status_code == 400
     assert agent_http.post("/serve", json={"op": "turn", "message": "m"}, headers=key).status_code == 200

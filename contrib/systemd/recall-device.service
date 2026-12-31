@@ -1,0 +1,16 @@
+[Unit]
+Description=recall: keep this machine's card current
+After=network-online.target graphical-session.target
+Wants=network-online.target
+ConditionPathExists=%h/.config/recall/env
+
+[Service]
+# A long-lived loop, like recall-metrics: once a day it reads the system, kernel,
+# desktop, hardware, named packages and running user services off the machine
+# and stores the card again only when something changed.
+ExecStart=%h/.local/bin/recall device --loop --interval 86400 --quiet
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=default.target
