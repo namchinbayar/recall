@@ -12,6 +12,8 @@ tools even when the env file is missing; the call then reports what's wrong.
 
 from __future__ import annotations
 
+import os
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -33,7 +35,8 @@ from .metrics import store as mstore
 INSTRUCTIONS = """recall is the user's personal knowledge base: saved articles, notes and files, \
 durable memories, recent events (desktop notifications and Hermes conversations), and \
 machine metrics, shared by all their assistants. When you do not already know them, call \
-profile once at the start; call catch_up to see what they and their other assistants worked \
+profile once at the start (it takes sections, a project and compact, for only the part the task \
+needs); call catch_up to see what they and their other assistants worked \
 on lately and what was left open. When they say they did something that is on that list, or \
 that it no longer matters, call open_items for its id and take it off with close_open_item. \
 When a stored memory turns out to be wrong or out of date, call remember with the corrected fact \
@@ -192,23 +195,84 @@ def search(
         "query": query, "limit": limit, "tags": tags, "include_events": include_events,
         "max_chars": None if full else EXCERPT_CHARS, "since": since, "until": until, "room": room,
     })
-    return found + FEEDBACK_HINT if "\nsource: " in found else found
+    found = found + FEEDBACK_HINT if "\nsource: " in found else found
+    return found if room else found + introduction()
 
 
 FEEDBACK_HINT = "\n\n(If a hit clearly helped or misled, say so with feedback(source, helpful).)"
 
 
+ProfileSection = Literal["identity", "preferences", "stack", "projects", "focus"]
+
+
 @tool(READ_SCOPE, title="Who the user is", annotations=READ)
-def profile() -> str:
+def profile(
+    sections: Annotated[list[ProfileSection] | None, Field(description=(
+        "Only these parts: identity (who they are), preferences (how to work with them), stack "
+        "(machines and tools), projects, focus (what they did lately). Default: all."))] = None,
+    project: Annotated[str | None, Field(description=(
+        "The project being worked on: Projects and Lately are narrowed to it."))] = None,
+    compact: Annotated[bool, Field(description=(
+        "Only who they are and how to work with them, about 100 words, for a small context."))] = False,
+) -> str:
     """The standing profile of the user that recall keeps for all their assistants: who they are,
     how they like to work, their machines and tools, their projects, and what they did lately.
-    Rewritten from their assistants' notes and memories when they change."""
+    Rewritten from their assistants' notes and memories when they change. Ask for the parts the
+    task needs: a coding session wants preferences, stack and its own project."""
     from . import learn
+    from . import profile as shape
 
     doc = learn.profile(_settings())
     if not doc:
         return "no profile yet: `recall learn` writes one from their notes and memories"
-    return f"(written {doc['written']:%Y-%m-%d %H:%M} UTC from {doc.get('sources', '?')} notes and memories)\n\n{doc['text']}"
+    _introduced()
+    try:
+        text = shape.assemble(doc["text"], sections, (project or "").strip() or None, compact)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return f"(written {doc['written']:%Y-%m-%d %H:%M} UTC from {doc.get('sources', '?')} notes and memories)\n\n{text}"
+
+
+# A client with no hook learns who the user is only if it asks. So the first search a caller makes
+# brings the compact profile along, once per caller in INTRODUCE_EVERY seconds: long enough to cover
+# a conversation, short enough that the next one gets it again. Calling profile counts as having it.
+INTRODUCE_EVERY = 30 * 60
+_introduced_at: dict[str, float] = {}
+
+
+def _caller() -> str:
+    access = get_access_token()
+    return f"{access.client_id}:{access.subject or ''}" if access else "local"
+
+
+def _introduced() -> None:
+    _introduced_at[_caller()] = time.monotonic()
+
+
+def introduction() -> str:
+    """The compact profile for a caller that has not had the profile lately, else nothing. Never for
+    a member or a key limited to rooms, and never a reason for a search to fail."""
+    from . import learn, online
+    from . import profile as shape
+
+    if os.environ.get("RECALL_PROFILE_WITH_SEARCH", "1") == "0":
+        return ""
+    try:
+        access = get_access_token()
+        if member() is not None or online.rooms_of(access) is not None:
+            return ""
+        last = _introduced_at.get(_caller())
+        if last is not None and time.monotonic() - last < INTRODUCE_EVERY:
+            return ""
+        doc = learn.profile(_settings())
+        text = shape.assemble(doc["text"], compact=True) if doc else ""
+    except Exception:
+        return ""
+    if not text:
+        return ""
+    _introduced()
+    return ("\n\n---\nWho you are helping (from recall's profile; call profile for projects, tools and recent "
+            f"work):\n{text}")
 
 
 @tool(READ_SCOPE, title="Catch up", annotations=READ)

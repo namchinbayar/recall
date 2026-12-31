@@ -55,6 +55,15 @@ uv run recall categories --set memory:0123456789ab devices
 
 Assistants browse with `list_categories`, `list_memories(category=)` and `search(category=)`. The web app's Memories page has a row of categories, and each memory's category can be changed there.
 
+### Profile sections
+
+The profile `recall learn` keeps has five parts: identity, preferences, stack, projects and focus (what happened lately). Whoever asks can take only what it needs:
+
+- The `profile` tool takes `sections`, `project` (Projects and Lately narrowed to that project) and `compact` (who you are and how to work with you, about 100 words).
+- `recall serve` takes the same three on `{"op": "profile"}`, and the Claude Code hook sends the folder's project name by itself.
+- `GET /api/v1/profile?sections=stack,projects&project=name&compact=1` returns the text and every section.
+- A client with no hook gets the compact profile with its first `search`, once per half hour. Set `RECALL_PROFILE_WITH_SEARCH=0` to turn that off.
+
 ## Privacy and integrations
 
 Atlas stores indexed content. Voyage AI processes text for embeddings. Start with non-sensitive examples and review what each integration can read before enabling it. Connected assistants may retrieve indexed material.

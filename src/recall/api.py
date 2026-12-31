@@ -328,11 +328,15 @@ def do_open_closed(limit: int) -> dict:
     } for r in openitems.Store(mcp_server._settings()).recent(limit)]}
 
 
-def do_profile() -> dict:
+def do_profile(sections: list[str] | None = None, project: str | None = None, compact: bool = False) -> dict:
     from . import learn
+    from . import profile as shape
 
     doc = learn.profile(mcp_server._settings())
-    return {"text": doc["text"], "written": _when(doc.get("written"))} if doc else {"text": "", "written": None}
+    if not doc:
+        return {"text": "", "written": None, "sections": {}}
+    text = shape.assemble(doc["text"], sections, project, compact) if sections or project or compact else doc["text"]
+    return {"text": text, "written": _when(doc.get("written")), "sections": shape.split(doc["text"])}
 
 
 def do_status() -> dict:
@@ -531,7 +535,9 @@ def register(server, verifier) -> None:
 
     @route("/profile", "GET", READ)
     async def profile(request: Request) -> dict:
-        return await run(do_profile)
+        wanted = [s for s in (request.query_params.get("sections") or "").split(",") if s]
+        return await run(do_profile, wanted or None, (request.query_params.get("project") or "")[:80] or None,
+                         _flag(request, "compact"))
 
     @route("/open", "GET", READ)
     async def open_list(request: Request) -> dict:
